@@ -183,6 +183,9 @@ export async function searchWebPrices(db: DB, actor: Actor, productId: number, g
     out = await backend(`Find current prices for this product:\n${query}`);
   } catch (e) {
     console.error("web price search failed", e);
+    const status = (e as { status?: number }).status;
+    if (status === 429) throw new AppError("ai_quota", "AI 额度已用完或请求太频繁，请稍后再试（免费版有每日限额）/ Hết hạn mức AI, thử lại sau");
+    if (status === 503) throw new AppError("ai_busy", "AI 服务繁忙，请稍后再试 / Dịch vụ AI đang bận");
     throw new AppError("ai_failed", "网络查价失败，请稍后再试 / Tra giá thất bại");
   }
   const parsed = parseOffers(out.text);
