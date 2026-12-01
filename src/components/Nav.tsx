@@ -1,0 +1,51 @@
+import Link from "next/link";
+import type { Actor } from "@/lib/services/quotes";
+import {
+  canApprove, canEditFx, canEditPricingRules, canManageUsers, canSeeAllQuotes, canSeePurchasePrices, canSeeSales, canEditPurchasePrices,
+} from "@/lib/perm";
+import { logoutAction } from "@/app/actions";
+
+export const ROLE_LABEL: Record<string, string> = {
+  sales: "业务员 / Kinh doanh",
+  buyer: "采购员 / Mua hàng",
+  manager: "负责人 / Quản lý",
+  finance: "财务 / Kế toán",
+  admin: "管理员 / Quản trị",
+};
+
+export function Nav({ user }: { user: Actor }) {
+  const r = user.role;
+  const items: [string, string, boolean][] = [
+    ["/", "首页 Trang chủ", true],
+    ["/quotes", "报价 Báo giá", canSeeSales(r)],
+    ["/quotes?status=pending_approval", "审批 Duyệt", canApprove(r)],
+    ["/customers", "客户 Khách hàng", canSeeSales(r)],
+    ["/products", "商品 Hàng hóa", true],
+    ["/prices", "采购价 Giá mua", canSeePurchasePrices(r)],
+    ["/tasks", "补录 Bổ sung giá", canEditPurchasePrices(r)],
+    ["/settings/rules", "定价规则 Quy tắc giá", canEditPricingRules(r) || r === "finance"],
+    ["/settings/fx", "汇率 Tỷ giá", canEditFx(r)],
+    ["/reports", "报表 Báo cáo", canSeeAllQuotes(r)],
+    ["/settings/users", "用户 Người dùng", canManageUsers(r)],
+  ];
+  return (
+    <header className="no-print sticky top-0 z-10 border-b border-slate-200 bg-white">
+      <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-2">
+        <Link href="/" className="font-semibold text-sky-800 whitespace-nowrap">报价系统 · Báo giá</Link>
+        <div className="flex items-center gap-2 text-xs text-slate-600">
+          <span className="hidden sm:inline">{user.name} · {ROLE_LABEL[r]}</span>
+          <form action={logoutAction}>
+            <button className="btn !px-2 !py-1 text-xs">退出 Thoát</button>
+          </form>
+        </div>
+      </div>
+      <nav className="mx-auto flex max-w-7xl gap-1 overflow-x-auto px-2 pb-2 text-sm">
+        {items.filter((i) => i[2]).map(([href, label]) => (
+          <Link key={href} href={href} className="rounded-md px-2.5 py-1 whitespace-nowrap text-slate-700 hover:bg-slate-100">
+            {label}
+          </Link>
+        ))}
+      </nav>
+    </header>
+  );
+}
