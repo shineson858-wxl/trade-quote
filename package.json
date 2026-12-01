@@ -17,6 +17,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^1.15.0",
     "@electric-sql/pglite": "^0.6.1",
+    "@google/genai": "^3.6.1",
     "bcryptjs": "^3.0.3",
     "decimal.js": "^10.6.0",
     "drizzle-orm": "^0.45.4",

@@ -151,6 +151,8 @@ describe("AI web price lookup", () => {
       [page + "/"],
     );
     expect(res.map((r) => r.ok)).toEqual([true, false, false, false]);
+    // Another page on a site the search did open is accepted.
+    expect(checkOffers([{ ...offer, url: "https://shop.example.vn/other-page" }], "Siemens", [page])[0].ok).toBe(true);
     expect(res[1].problems.join()).toContain("来源链接");
   });
 
@@ -188,5 +190,29 @@ describe("AI web price lookup", () => {
     expect(cost.costFromWeb).toBe(false);
     expect(cost.supplierName).toBe("Shenzhen Sample Trading");
     void quotes;
+  });
+});
+
+describe("AI provider selection", () => {
+  it("prefers Anthropic, falls back to Gemini, and can be forced", async () => {
+    const { aiProvider } = await import("@/lib/services/ai");
+    const keep = { a: process.env.ANTHROPIC_API_KEY, g: process.env.GEMINI_API_KEY, p: process.env.AI_PROVIDER };
+    try {
+      delete process.env.ANTHROPIC_API_KEY;
+      delete process.env.AI_PROVIDER;
+      process.env.GEMINI_API_KEY = "x";
+      expect(aiProvider()).toBe("gemini");
+      process.env.ANTHROPIC_API_KEY = "y";
+      expect(aiProvider()).toBe("anthropic");
+      process.env.AI_PROVIDER = "gemini";
+      expect(aiProvider()).toBe("gemini");
+      delete process.env.GEMINI_API_KEY;
+      expect(aiProvider()).toBeNull();
+    } finally {
+      for (const [k, v] of [["ANTHROPIC_API_KEY", keep.a], ["GEMINI_API_KEY", keep.g], ["AI_PROVIDER", keep.p]] as const) {
+        if (v == null) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 });

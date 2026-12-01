@@ -15,7 +15,7 @@ import { canEditPurchasePrices, canQuote, type Role } from "@/lib/perm";
 
 /** Decided by the person (2026-12-01, option B): salespeople may run and confirm web lookups on their quotes. */
 export const canWebPrice = (r: Role) => canEditPurchasePrices(r) || canQuote(r);
-import { aiEnabled, MODEL } from "./ai";
+import { aiProvider, MODEL } from "./ai";
 import { norm } from "./inquiry";
 import { ensureSupplier } from "./master";
 import type { Actor } from "./quotes";
@@ -44,7 +44,7 @@ export type WebPriceResult = { productLabel: string; offers: CheckedOffer[]; not
 /** Pluggable for tests. Returns the model's final text and every URL the search/fetch tools retrieved. */
 export type WebBackend = (prompt: string) => Promise<{ text: string; urls: string[] }>;
 
-const SYSTEM = `You research current market prices for industrial products sold in Vietnam for a trading company's purchasing team.
+export const SYSTEM = `You research current market prices for industrial products sold in Vietnam for a trading company's purchasing team.
 Search the web (supplier sites, distributors, marketplaces in Vietnam and China, manufacturer price lists) for the exact product described.
 Rules:
 - Only report offers where the page itself shows a price for this exact brand and model/specification. Never estimate or average prices.
@@ -120,11 +120,20 @@ export function parseOffers(text: string) {
   }
 }
 
+const host = (u: string) => {
+  try {
+    return new URL(u).hostname.replace(/^www\./, "").toLowerCase();
+  } catch {
+    return "";
+  }
+};
 const normUrl = (u: string) => u.trim().replace(/#.*$/, "").replace(/\/+$/, "").toLowerCase();
 
 /** Keep only offers that are traceable: brand matches, supplier named, price parsed, URL actually retrieved. */
 export function checkOffers(offers: Offer[], productBrand: string, retrieved: string[]): CheckedOffer[] {
   const seen = new Set(retrieved.map(normUrl));
+  // Search engines often return a different page of the same shop; accept the same site, never an unseen one.
+  const hosts = new Set(retrieved.map(host).filter(Boolean));
   const pb = norm(productBrand);
   return offers.map((o) => {
     const problems: string[] = [];
@@ -141,7 +150,7 @@ export function checkOffers(offers: Offer[], productBrand: string, retrieved: st
     const cur = (o.currency ?? "").toUpperCase().replace("RMB", "CNY").replace("VNĐ", "VND");
     if (!["VND", "USD", "CNY"].includes(cur)) problems.push(`币种不支持：${o.currency ?? "未知"}`);
     if (!o.url || !/^https?:\/\//i.test(o.url)) problems.push("缺少来源链接");
-    else if (!seen.has(normUrl(o.url))) problems.push("来源链接不是本次搜索实际打开的页面");
+    else if (!seen.has(normUrl(o.url)) && !hosts.has(host(o.url))) problems.push("来源链接不是本次搜索实际打开的网站");
     return { ...o, price, currency: ["VND", "USD", "CNY"].includes(cur) ? cur : null, ok: problems.length === 0, problems };
   });
 }
@@ -156,9 +165,17 @@ async function loadProduct(db: DB, productId: number) {
   return row;
 }
 
-export async function searchWebPrices(db: DB, actor: Actor, productId: number, backend: WebBackend = claudeWebBackend): Promise<WebPriceResult> {
+async function defaultWebBackend(): Promise<WebBackend | null> {
+  const p = aiProvider();
+  if (p === "anthropic") return claudeWebBackend;
+  if (p === "gemini") return (await import("./gemini")).geminiWebBackend(SYSTEM);
+  return null;
+}
+
+export async function searchWebPrices(db: DB, actor: Actor, productId: number, given?: WebBackend): Promise<WebPriceResult> {
   if (!canWebPrice(actor.role)) throw forbidden();
-  if (backend === claudeWebBackend && !aiEnabled()) throw new AppError("invalid", "未配置 AI 密钥 / Chưa cấu hình AI");
+  const backend = given ?? (await defaultWebBackend());
+  if (!backend) throw new AppError("invalid", "未配置 AI 密钥 / Chưa cấu hình AI");
   const { p, brand } = await loadProduct(db, productId);
   const query = productQuery({ ...p, brand });
   let out: { text: string; urls: string[] };

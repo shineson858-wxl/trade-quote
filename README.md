@@ -64,7 +64,10 @@ npm start
 | `SESSION_SECRET` | 登录签名密钥，生产必填 |
 | `INSECURE_COOKIE=1` | 只在内网用 http（没有 https）访问时设置 |
 | `COMPANY_NAME` / `COMPANY_ADDRESS` / `COMPANY_TAX_CODE` / `COMPANY_PHONE` | 报价单抬头 |
-| `ANTHROPIC_API_KEY` | 开启 AI 功能（询价预填、供应商报价单识别、网络查价）；放在 `.env.local`，不要提交到仓库 |
+| `ANTHROPIC_API_KEY` | 开启 AI 功能（询价预填、供应商报价单识别、网络查价），正式环境使用；放在 `.env.local`，不要提交到仓库 |
+| `GEMINI_API_KEY` | 测试用的 Google Gemini 免费版密钥（https://aistudio.google.com/apikey ，以 `AIza` 开头）。没有 Anthropic 密钥时自动使用。免费版有每日次数限制，Google 可能使用免费版提交的内容，不要用于敏感询价 |
+| `AI_PROVIDER` | 可选，`anthropic` 或 `gemini`，强制使用某个提供方 |
+| `GEMINI_MODEL` | 默认 `gemini-flash-latest` |
 | `AI_MODEL` | 默认 `claude-opus-5-5` |
 
 ### AI 功能（都需要点按钮触发，只是预填，人工核对确认后才保存）

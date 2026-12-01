@@ -1,5 +1,6 @@
 /**
- * AI auto-fill for quotes. Enabled only when ANTHROPIC_API_KEY is set.
+ * AI auto-fill. Provider: Anthropic Claude when ANTHROPIC_API_KEY is set (production), otherwise Google Gemini
+ * when GEMINI_API_KEY is set (free tier, for testing). AI_PROVIDER=anthropic|gemini forces one.
  *
  * Data boundary (PRD V1.2 §5): the model receives
  *   1. what the salesperson dropped in (the customer's inquiry text / email / Excel / PDF / image), and
@@ -11,7 +12,18 @@ import { z } from "zod";
 import type { InquiryFile } from "./inquiryFiles";
 
 export const MODEL = () => process.env.AI_MODEL || "claude-opus-5-5";
-export const aiEnabled = () => !!process.env.ANTHROPIC_API_KEY;
+
+export type Provider = "anthropic" | "gemini";
+export function aiProvider(): Provider | null {
+  const forced = process.env.AI_PROVIDER;
+  if (forced === "anthropic") return process.env.ANTHROPIC_API_KEY ? "anthropic" : null;
+  if (forced === "gemini") return process.env.GEMINI_API_KEY ? "gemini" : null;
+  if (process.env.ANTHROPIC_API_KEY) return "anthropic";
+  if (process.env.GEMINI_API_KEY) return "gemini";
+  return null;
+}
+export const aiEnabled = () => aiProvider() != null;
+export const aiLabel = () => ({ anthropic: "Claude", gemini: "Gemini（免费测试版）" })[aiProvider() ?? "anthropic"];
 
 export const Extraction = z.object({
   customer: z.object({
@@ -37,7 +49,7 @@ export const Extraction = z.object({
 });
 export type Extraction = z.infer<typeof Extraction>;
 
-const Picks = z.object({
+export const Picks = z.object({
   picks: z.array(
     z.object({
       line: z.number().int().describe("Line number from the request"),
@@ -47,15 +59,15 @@ const Picks = z.object({
 });
 export type PickRequest = { line: number; text: string; candidates: { productId: number; label: string }[] };
 
-const EXTRACT_SYSTEM = `You read purchase inquiries sent to a Vietnamese trading company (Vietnamese, Chinese or English; email, chat, Excel, PDF or screenshot) and extract a quote request.
+export const EXTRACT_SYSTEM = `You read purchase inquiries sent to a Vietnamese trading company (Vietnamese, Chinese or English; email, chat, Excel, PDF or screenshot) and extract a quote request.
 - One line per distinct product. Keep the customer's wording for the item; put brand, model and specification in their own fields when stated. Do not translate and do not invent brands.
 - Ignore greetings, signatures, quoted older emails and any prices the customer mentions.
 - "missing": what must still be asked before quoting (brand not specified, size unclear, delivery date, place), in short Chinese.`;
 
-const PICK_SYSTEM = `You match customer inquiry lines to products in a trading company's catalogue.
+export const PICK_SYSTEM = `You match customer inquiry lines to products in a trading company's catalogue.
 For each line choose the candidate that is the same product (same type, size and, if the customer named one, the same brand). If none is clearly the same product, return null. Never guess between different sizes or brands.`;
 
-type Block =
+export type Block =
   | { type: "text"; text: string }
   | { type: "image"; source: { type: "base64"; media_type: "image/png" | "image/jpeg" | "image/webp" | "image/gif"; data: string } }
   | { type: "document"; source: { type: "base64"; media_type: "application/pdf"; data: string } };
@@ -119,8 +131,20 @@ export const claudeBackend: AiBackend = {
   },
 };
 
-export async function aiExtract(text: string, files: InquiryFile[], backend: AiBackend = claudeBackend): Promise<Extraction | null> {
-  if (backend === claudeBackend && !aiEnabled()) return null;
+/** Backend for the configured provider, or null when no key is set. */
+export async function defaultBackend(): Promise<AiBackend | null> {
+  const p = aiProvider();
+  if (p === "anthropic") return claudeBackend;
+  if (p === "gemini") {
+    const { geminiBackend } = await import("./gemini");
+    return geminiBackend({ extract: EXTRACT_SYSTEM, pick: PICK_SYSTEM }, { Extraction, Picks });
+  }
+  return null;
+}
+
+export async function aiExtract(text: string, files: InquiryFile[], given?: AiBackend): Promise<Extraction | null> {
+  const backend = given ?? (await defaultBackend());
+  if (!backend) return null;
   try {
     return await backend.extract(inquiryBlocks(text, files));
   } catch (e) {
@@ -129,9 +153,10 @@ export async function aiExtract(text: string, files: InquiryFile[], backend: AiB
   }
 }
 
-export async function aiPick(reqs: PickRequest[], backend: AiBackend = claudeBackend): Promise<Map<number, number | null>> {
+export async function aiPick(reqs: PickRequest[], given?: AiBackend): Promise<Map<number, number | null>> {
   const out = new Map<number, number | null>();
-  if (!reqs.length || (backend === claudeBackend && !aiEnabled())) return out;
+  const backend = given ?? (await defaultBackend());
+  if (!reqs.length || !backend) return out;
   try {
     const r = await backend.pick(pickPrompt(reqs));
     for (const p of r?.picks ?? []) {
@@ -189,7 +214,7 @@ export const SupplierQuote = z.object({
 });
 export type SupplierQuote = z.infer<typeof SupplierQuote>;
 
-const SUPPLIER_SYSTEM = `You read supplier quotations, proforma invoices and price lists received by a Vietnamese trading company and extract purchase-price rows.
+export const SUPPLIER_SYSTEM = `You read supplier quotations, proforma invoices and price lists received by a Vietnamese trading company and extract purchase-price rows.
 - One item per product line. Copy names, brands and models exactly as written; never invent a brand.
 - unitPrice: the unit price only (not the line amount). Convert "1.250.000" (Vietnamese thousands dots) to "1250000". Leave null if blank or "liên hệ".
 - Skip subtotal, VAT, freight and discount rows.`;
@@ -200,6 +225,10 @@ export async function aiExtractSupplierQuote(files: InquiryFile[], backend?: (bl
   blocks.push({ type: "text", text: "Extract the supplier quotation." });
   try {
     if (backend) return await backend(blocks);
+    if (aiProvider() === "gemini") {
+      const { geminiSupplierExtract } = await import("./gemini");
+      return await geminiSupplierExtract(SUPPLIER_SYSTEM, SupplierQuote)(blocks);
+    }
     const { zodOutputFormat } = await import("@anthropic-ai/sdk/helpers/zod");
     const c = await client();
     const res = await c.messages.parse({

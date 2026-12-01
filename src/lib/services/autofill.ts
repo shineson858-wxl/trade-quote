@@ -5,7 +5,7 @@
  */
 import type { DB } from "@/db";
 import { customers } from "@/db/schema";
-import { aiExtract, aiPick, claudeBackend, type AiBackend, type Extraction, type PickRequest } from "./ai";
+import { aiExtract, aiPick, defaultBackend, type AiBackend, type Extraction, type PickRequest } from "./ai";
 import { matchLine, norm, parseInquiry, productIndex, stripDiacritics } from "./inquiry";
 import type { InquiryFile } from "./inquiryFiles";
 import { costProduct } from "./costing";
@@ -64,15 +64,19 @@ export async function matchCustomer(db: DB, ex: Extraction["customer"] | null) {
 export async function buildDraft(
   db: DB,
   input: { text: string; files: InquiryFile[] },
-  backend: AiBackend = claudeBackend,
+  given?: AiBackend,
 ): Promise<Draft> {
-  const ex = await aiExtract(input.text, input.files, backend);
+  const backend = given ?? (await defaultBackend()) ?? undefined;
+  const ex = backend ? await aiExtract(input.text, input.files, backend) : null;
   const index = await productIndex(db);
   const brandOf = new Map(index.map((p) => [p.productId, norm(p.brand)]));
 
   const raw: Omit<DraftLine, "productId" | "matchedBy" | "candidates">[] = ex
     ? ex.lines.map((l) => ({ item: l.item, brand: l.brand, model: l.model, spec: l.spec, qty: l.qty ?? "1", unit: l.unit ?? "" }))
-    : parseInquiry(input.text).map((l) => ({ item: l.text, brand: null, model: null, spec: null, qty: l.qty ?? "1", unit: l.unit ?? "" }));
+    : parseInquiry(input.text)
+        // Local parser: a line with no quantity and no catalogue match is a greeting or a sentence, not an item.
+        .filter((l) => l.qty != null || matchLine(l.text, index).length > 0)
+        .map((l) => ({ item: l.text, brand: null, model: null, spec: null, qty: l.qty ?? "1", unit: l.unit ?? "" }));
 
   const lines: DraftLine[] = raw.map((l) => {
     const query = [l.brand, l.item, l.model, l.spec].filter(Boolean).join(" ");
