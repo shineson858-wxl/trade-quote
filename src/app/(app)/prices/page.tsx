@@ -98,7 +98,17 @@ export default async function PricesPage({ searchParams }: { searchParams: Promi
                   <td>{r.pp.incoterm}</td>
                   <td>{r.pp.taxIncluded ? "是" : "否"}</td>
                   <td className="whitespace-nowrap">{r.pp.validFrom} ~ {r.pp.validTo ?? "长期"}{exp && <span className="ml-1 text-xs text-red-600">已过期</span>}</td>
-                  <td>{r.pp.sourceDoc}</td>
+                  <td>
+                    {r.pp.sourceType === "web" && <span className="mr-1 rounded bg-orange-100 px-1 text-xs text-orange-800">AI 网络参考价</span>}
+                    {r.pp.sourceType === "ai_doc" && <span className="mr-1 rounded bg-sky-100 px-1 text-xs text-sky-800">AI 识别</span>}
+                    {r.pp.sourceDoc}
+                    {r.pp.sourceUrl && (
+                      <div className="text-xs">
+                        <a className="break-all text-sky-700 underline" href={r.pp.sourceUrl} target="_blank" rel="noreferrer noopener">{r.pp.sourceUrl}</a>
+                        {r.pp.retrievedAt && <span className="ml-1 text-slate-500">查询于 {r.pp.retrievedAt.toISOString().slice(0, 10)}</span>}
+                      </div>
+                    )}
+                  </td>
                 </tr>
               );
             })}

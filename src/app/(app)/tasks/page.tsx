@@ -6,6 +6,8 @@ import { requireUser } from "@/lib/auth";
 import { canEditPurchasePrices } from "@/lib/perm";
 import { ActionForm } from "@/components/ActionForm";
 import { closeTaskAction } from "../master-actions";
+import { WebPricePanel } from "@/components/WebPricePanel";
+import { aiEnabled } from "@/lib/services/ai";
 
 export default async function TasksPage() {
   await requireUser(canEditPurchasePrices);
@@ -41,6 +43,7 @@ export default async function TasksPage() {
                 <td>{r.createdAt.toISOString().slice(0, 10)}</td>
                 <td className="flex flex-wrap items-start gap-2">
                   <Link className="btn-primary" href={`/prices?product=${r.productId}`}>录入采购价</Link>
+                  {aiEnabled() && <WebPricePanel productId={r.productId} />}
                   <ActionForm action={closeTaskAction} submit="忽略 Bỏ qua" okText="">
                     <input type="hidden" name="id" value={r.id} />
                   </ActionForm>

@@ -1,0 +1,192 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
+import { freshDb } from "./helpers";
+import { customers, purchasePrices, quotes } from "@/db/schema";
+import type { AiBackend, Extraction } from "@/lib/services/ai";
+import { inquiryBlocks } from "@/lib/services/ai";
+import { buildDraft, createQuoteFromDraft } from "@/lib/services/autofill";
+import { commitImport, rowsFromSupplierQuote } from "@/lib/services/priceImport";
+import { checkOffers, saveWebPrice, searchWebPrices, type WebBackend } from "@/lib/services/webPrice";
+import { costProduct } from "@/lib/services/costing";
+import { getQuote } from "@/lib/services/quotes";
+
+let ctx: Awaited<ReturnType<typeof freshDb>>;
+beforeEach(async () => {
+  ctx = await freshDb();
+});
+
+// Seeded purchase prices that must never appear in anything sent to the model.
+const SECRET_PRICES = ["620", "4600", "980", "45000", "6500", "1150"];
+const noSecret = (s: string) => SECRET_PRICES.every((p) => !new RegExp(`\\b${p}\\b`).test(s));
+
+function fakeBackend(ex: Extraction, pickFn?: (prompt: string) => { line: number; productId: number | null }[]) {
+  const sent: string[] = [];
+  const backend: AiBackend = {
+    async extract(blocks) {
+      sent.push(JSON.stringify(blocks));
+      return ex;
+    },
+    async pick(prompt) {
+      sent.push(prompt);
+      return { picks: pickFn ? pickFn(prompt) : [] };
+    },
+  };
+  return { backend, sent };
+}
+
+const extraction: Extraction = {
+  customer: { company: "CÔNG TY TNHH SAMPLE VIỆT NAM", contact: "Ms Hoa", taxCode: null },
+  lines: [
+    { item: "Cút thép ren", brand: "Tiền Phong", model: null, spec: "40mm", qty: "200", unit: "cái" },
+    { item: "màn hình", brand: "Dell", model: "P2422H", spec: null, qty: "5", unit: "cái" },
+    { item: "bộ điều khiển lập trình", brand: "Siemens", model: null, spec: "CPU 1214C", qty: "2", unit: "cái" },
+    { item: "van bướm", brand: "Wafer", model: null, spec: "DN100", qty: "3", unit: "cái" },
+  ],
+  deliveryTime: "2 tuần",
+  deliveryPlace: "Bắc Ninh",
+  incoterm: null,
+  paymentTerms: null,
+  missing: ["蝶阀材质未说明"],
+};
+
+describe("AI quote pre-fill", () => {
+  it("extracts, matches locally, lets AI pick only among offered candidates, and never sends prices", async () => {
+    const siemens = ctx.seed.products["SIE-S7-1200"];
+    const { backend, sent } = fakeBackend(extraction, (prompt) => {
+      // Model tries to answer with an id that was not offered for line 4 → must be ignored.
+      const out = [{ line: 4, productId: ctx.seed.products["ADV-IPC610"] }];
+      if (prompt.includes(`[${siemens}]`)) out.push({ line: 3, productId: siemens });
+      return out;
+    });
+    const d = await buildDraft(ctx.db, { text: "please quote", files: [] }, backend);
+    expect(d.source).toBe("ai");
+    const [c] = await ctx.db.select().from(customers).where(eq(customers.code, "C-VN01"));
+    expect(d.customerId).toBe(c.id);
+    expect(d.lines[0].productId).toBe(ctx.seed.products["TP-CUT40"]);
+    expect(d.lines[1].productId).toBe(ctx.seed.products["DELL-P2422H"]);
+    expect(d.lines[2].productId).toBe(siemens);
+    expect(d.lines[2].matchedBy).toBe("ai");
+    expect(d.lines[3].productId).toBeNull();
+    for (const s of sent) expect(noSecret(s)).toBe(true);
+  });
+
+  it("creates the quote from the reviewed draft with system prices, delivery and open questions", async () => {
+    const { backend } = fakeBackend(extraction);
+    const d = await buildDraft(ctx.db, { text: "x", files: [] }, backend);
+    const id = await createQuoteFromDraft(ctx.db, ctx.actor("sales1"), {
+      customerId: d.customerId!,
+      inquiryText: "x",
+      lines: d.lines.map((l) => ({ productId: l.productId, item: l.item, qty: l.qty, unit: l.unit })),
+      deliveryTime: d.deliveryTime,
+      deliveryPlace: d.deliveryPlace,
+      missing: d.missing,
+    });
+    const v = await getQuote(ctx.db, ctx.actor("sales1"), id);
+    expect(v.lines[0].unitPrice).toBe("54167");
+    expect(v.lines[0].qty).toBe("200");
+    expect(v.quote.deliveryTime).toBe("2 tuần");
+    expect(v.quote.notes).toContain("蝶阀材质未说明");
+  });
+
+  it("puts files into the request as document / image / text blocks", () => {
+    const b = inquiryBlocks("hello", [
+      { kind: "pdf", name: "a.pdf", base64: "AAA" },
+      { kind: "image", name: "b.png", mime: "image/png", base64: "BBB" },
+      { kind: "text", name: "c.xlsx", text: "row" },
+    ]);
+    expect(b.map((x) => x.type)).toEqual(["document", "image", "text", "text", "text"]);
+  });
+});
+
+describe("AI supplier quotation pre-fill", () => {
+  it("maps rows, rejects rows without brand, stores the rest as ai_doc", async () => {
+    const rows = rowsFromSupplierQuote(
+      {
+        supplier: { name: "Công ty Thiên An", country: "VN" },
+        documentNo: "BG-123",
+        currency: "VND",
+        pricesIncludeVat: true,
+        incoterm: "DAP",
+        validUntil: "2099-12-31",
+        quoteDate: null,
+        items: [
+          { name: "Van bi đồng DN25", nameLanguage: "vi", brand: "Minh Hòa", model: null, spec: "DN25", unit: "cái", unitPrice: "1250000", hsCode: null },
+          { name: "Ống PPR 20", nameLanguage: "vi", brand: null, model: null, spec: "PN10", unit: "m", unitPrice: "18000", hsCode: null },
+        ],
+        notes: [],
+      },
+      "bg.pdf",
+    );
+    expect(rows[0].errors).toEqual([]);
+    expect(rows[1].errors.join()).toContain("品牌");
+    const stats = await commitImport(ctx.db, ctx.seed.users.buyer.id, rows.filter((r) => !r.errors.length), "ai_doc");
+    expect(stats.prices).toBe(1);
+    const all = await ctx.db.select().from(purchasePrices).where(eq(purchasePrices.sourceType, "ai_doc"));
+    expect(all).toHaveLength(1);
+    expect(all[0].sourceDoc).toContain("BG-123");
+  });
+});
+
+describe("AI web price lookup", () => {
+  const page = "https://shop.example.vn/siemens-s7-1200-1214c";
+  const answer = (offers: object[]) => "Found.\n```json\n" + JSON.stringify({ offers, notes: [] }) + "\n```";
+  const offer = {
+    supplier: "Shop Example",
+    supplierCountry: "VN",
+    brand: "Siemens",
+    model: "6ES7214-1AG40",
+    productTitle: "CPU 1214C",
+    price: "8500000",
+    currency: "VND",
+    priceIncludesVat: true,
+    terms: "giao 3 ngày",
+    url: page,
+    pageTitle: "PLC S7-1200",
+  };
+
+  it("keeps only traceable offers with brand, supplier, price and a retrieved URL", () => {
+    const res = checkOffers(
+      [offer, { ...offer, url: "https://other.example/x" }, { ...offer, brand: "Mitsubishi" }, { ...offer, supplier: null }],
+      "Siemens",
+      [page + "/"],
+    );
+    expect(res.map((r) => r.ok)).toEqual([true, false, false, false]);
+    expect(res[1].problems.join()).toContain("来源链接");
+  });
+
+  it("salesperson (option B) can look up and adopt; the price is stored as a 30-day web reference with its source", async () => {
+    const sent: string[] = [];
+    const backend: WebBackend = async (prompt) => {
+      sent.push(prompt);
+      return { text: answer([offer]), urls: [page] };
+    };
+    const pid = ctx.seed.products["SIE-S7-1200"];
+    const sales = ctx.actor("sales1");
+    const r = await searchWebPrices(ctx.db, sales, pid, backend);
+    expect(r.offers[0].ok).toBe(true);
+    expect(sent[0]).toContain("Siemens");
+    expect(noSecret(sent[0])).toBe(true);
+    await saveWebPrice(ctx.db, sales, { productId: pid, offer: r.offers[0], searchedAt: r.searchedAt });
+    const [pp] = await ctx.db.select().from(purchasePrices).where(eq(purchasePrices.productId, pid));
+    expect(pp.sourceType).toBe("web");
+    expect(pp.sourceUrl).toBe(page);
+    expect(pp.retrievedAt).not.toBeNull();
+    expect(pp.validTo).not.toBeNull();
+    const [c] = await ctx.db.select().from(customers).where(eq(customers.code, "C-VN01"));
+    const cost = await costProduct(ctx.db, { productId: pid, customerId: c.id, customerType: "domestic", currency: "VND", language: "vi-zh", fx: { VND: "1" } });
+    expect(cost.costFromWeb).toBe(true);
+    expect(cost.noCost).toBe(false);
+    await expect(searchWebPrices(ctx.db, ctx.actor("finance"), pid, backend)).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it("a supplier document price beats a cheaper web price", async () => {
+    const pid = ctx.seed.products["DELL-P2422H"];
+    const cheap = { ...offer, brand: "Dell", model: "P2422H", price: "100000", url: "https://x.example/dell" };
+    await saveWebPrice(ctx.db, ctx.actor("buyer"), { productId: pid, offer: cheap, searchedAt: new Date().toISOString() });
+    const [c] = await ctx.db.select().from(customers).where(eq(customers.code, "C-VN01"));
+    const cost = await costProduct(ctx.db, { productId: pid, customerId: c.id, customerType: "domestic", currency: "VND", language: "vi-zh", fx: { VND: "1", CNY: "3550" } });
+    expect(cost.costFromWeb).toBe(false);
+    expect(cost.supplierName).toBe("Shenzhen Sample Trading");
+    void quotes;
+  });
+});

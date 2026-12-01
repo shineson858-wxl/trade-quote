@@ -90,12 +90,13 @@ export async function productIndex(db: DB) {
     productId: p.id,
     sku: p.sku,
     unit: p.unit,
+    brand,
     label: [p.nameZh, p.nameVi, brand, p.model, p.spec].filter(Boolean).join(" · "),
-    haystacks: [p.sku, p.model, `${p.nameZh} ${p.spec}`, `${p.nameVi} ${p.spec}`, `${p.nameEn} ${p.spec}`, `${brand} ${p.model}`, ...p.aliases.split("|")].filter(Boolean),
+    haystacks: [[brand, p.model, p.nameZh, p.nameVi, p.nameEn, p.spec].join(" "), p.sku, p.model, `${p.nameZh} ${p.spec}`, `${p.nameVi} ${p.spec}`, `${p.nameEn} ${p.spec}`, `${brand} ${p.model}`, ...p.aliases.split("|")].filter(Boolean),
   }));
 }
 
-export function matchLine(text: string, index: Awaited<ReturnType<typeof productIndex>>, top = 3): Candidate[] {
+export function matchLine(text: string, index: Awaited<ReturnType<typeof productIndex>>, top = 3, min = 0.34): Candidate[] {
   return index
     .map((p) => ({
       productId: p.productId,
@@ -104,7 +105,7 @@ export function matchLine(text: string, index: Awaited<ReturnType<typeof product
       unit: p.unit,
       score: Math.max(...p.haystacks.map((h) => similarity(text, h))),
     }))
-    .filter((c) => c.score >= 0.34)
+    .filter((c) => c.score >= min)
     .sort((a, b) => b.score - a.score)
     .slice(0, top)
     .map((c) => ({ ...c, score: Math.round(c.score * 100) / 100 }));

@@ -113,6 +113,11 @@ export const purchasePrices = pgTable(
     validFrom: date("valid_from").notNull(),
     validTo: date("valid_to"),
     sourceDoc: text("source_doc").notNull().default(""),
+    // manual | excel | ai_doc (AI-read supplier quotation) | web (AI web reference price)
+    sourceType: text("source_type").notNull().default("manual"),
+    // For web reference prices: the page the price was read from, and when.
+    sourceUrl: text("source_url").notNull().default(""),
+    retrievedAt: timestamp("retrieved_at", { withTimezone: true }),
     note: text("note").notNull().default(""),
     createdBy: integer("created_by").references(() => users.id),
     createdAt: createdAt(),
@@ -258,6 +263,8 @@ export const quoteLines = pgTable(
     unitCost: numeric("unit_cost", { precision: 18, scale: 4 }),
     costBreakdown: jsonb("cost_breakdown").$type<Record<string, string>>(),
     costExpired: boolean("cost_expired").notNull().default(false),
+    // Cost taken from an AI web reference price rather than a supplier document.
+    costFromWeb: boolean("cost_from_web").notNull().default(false),
     noCost: boolean("no_cost").notNull().default(false),
     suggestedPrice: numeric("suggested_price", { precision: 18, scale: 4 }),
     minMarginPct: numeric("min_margin_pct", { precision: 6, scale: 2 }),

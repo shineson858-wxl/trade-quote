@@ -189,7 +189,7 @@ export function autoSku(v: ImportRow["values"]) {
 
 const truthy = (s?: string) => !!s && /^(y|yes|1|true|是|含|có|co|x)$/i.test(s.trim());
 
-export async function commitImport(db: DB, userId: number, rows: ImportRow[]) {
+export async function commitImport(db: DB, userId: number, rows: ImportRow[], sourceType: "excel" | "ai_doc" = "excel") {
   const good = rows.filter((r) => r.errors.length === 0);
   const stats = { prices: 0, productsCreated: 0, productsUpdated: 0, brandsCreated: 0, suppliersCreated: 0, skipped: rows.length - good.length };
   await db.transaction(async (tx) => {
@@ -273,6 +273,7 @@ export async function commitImport(db: DB, userId: number, rows: ImportRow[]) {
         validFrom: v.validFrom!,
         validTo: v.validTo || null,
         sourceDoc: v.sourceDoc || "Excel import",
+        sourceType,
         createdBy: userId,
       });
       stats.prices++;
@@ -280,4 +281,29 @@ export async function commitImport(db: DB, userId: number, rows: ImportRow[]) {
     await tx.insert(auditLog).values({ userId, action: "import_prices", entity: "purchase_prices", detail: stats });
   });
   return stats;
+}
+
+/** Map an AI-read supplier quotation to import rows, validated exactly like an Excel import. */
+export function rowsFromSupplierQuote(q: import("./ai").SupplierQuote, fileName: string): ImportRow[] {
+  return q.items.map((it, i) =>
+    validateRow(i + 1, {
+      brand: it.brand ?? undefined,
+      model: it.model ?? undefined,
+      nameZh: it.nameLanguage === "zh" ? it.name : undefined,
+      nameVi: it.nameLanguage === "vi" ? it.name : undefined,
+      nameEn: it.nameLanguage === "en" ? it.name : undefined,
+      spec: it.spec ?? undefined,
+      unit: it.unit ?? undefined,
+      hsCode: it.hsCode ?? undefined,
+      supplier: q.supplier.name ?? undefined,
+      supplierCountry: q.supplier.country ?? undefined,
+      price: it.unitPrice ?? undefined,
+      currency: q.currency ?? undefined,
+      taxIncluded: q.pricesIncludeVat == null ? undefined : q.pricesIncludeVat ? "Y" : "N",
+      incoterm: q.incoterm ?? undefined,
+      validFrom: q.quoteDate ?? undefined,
+      validTo: q.validUntil ?? undefined,
+      sourceDoc: [q.documentNo, fileName].filter(Boolean).join(" · "),
+    }),
+  );
 }

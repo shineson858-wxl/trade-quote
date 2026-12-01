@@ -1,0 +1,218 @@
+/**
+ * AI web price lookup ("AI 网络参考价"). On a button press the model searches the web for the product and returns
+ * offers; each offer must name the brand and the supplier and cite a page the search actually retrieved.
+ * Salespeople may use it from their quotes (they then see the web price and its source; agreed 2026-12-01).
+ * The request contains only the product description (brand, model, names, spec, unit) — never our purchase
+ * prices, costs, selling prices or customer data. Nothing is stored until a person confirms an offer.
+ */
+import { eq } from "drizzle-orm";
+import Decimal from "decimal.js";
+import { z } from "zod";
+import type { DB } from "@/db";
+import { auditLog, brands, costTasks, products, purchasePrices } from "@/db/schema";
+import { AppError, forbidden, notFound } from "@/lib/errors";
+import { canEditPurchasePrices, canQuote, type Role } from "@/lib/perm";
+
+/** Decided by the person (2026-12-01, option B): salespeople may run and confirm web lookups on their quotes. */
+export const canWebPrice = (r: Role) => canEditPurchasePrices(r) || canQuote(r);
+import { aiEnabled, MODEL } from "./ai";
+import { norm } from "./inquiry";
+import { ensureSupplier } from "./master";
+import type { Actor } from "./quotes";
+
+export const WEB_PRICE_VALID_DAYS = 30;
+
+export const Offer = z.object({
+  supplier: z.string().nullable(),
+  supplierCountry: z.string().nullable(),
+  brand: z.string().nullable(),
+  model: z.string().nullable(),
+  productTitle: z.string().nullable(),
+  price: z.string().nullable(),
+  currency: z.string().nullable(),
+  priceIncludesVat: z.boolean().nullable(),
+  terms: z.string().nullable(),
+  url: z.string().nullable(),
+  pageTitle: z.string().nullable(),
+});
+const Result = z.object({ offers: z.array(Offer), notes: z.array(z.string()).default([]) });
+export type Offer = z.infer<typeof Offer>;
+
+export type CheckedOffer = Offer & { ok: boolean; problems: string[]; price: string | null; currency: string | null };
+export type WebPriceResult = { productLabel: string; offers: CheckedOffer[]; notes: string[]; searchedAt: string };
+
+/** Pluggable for tests. Returns the model's final text and every URL the search/fetch tools retrieved. */
+export type WebBackend = (prompt: string) => Promise<{ text: string; urls: string[] }>;
+
+const SYSTEM = `You research current market prices for industrial products sold in Vietnam for a trading company's purchasing team.
+Search the web (supplier sites, distributors, marketplaces in Vietnam and China, manufacturer price lists) for the exact product described.
+Rules:
+- Only report offers where the page itself shows a price for this exact brand and model/specification. Never estimate or average prices.
+- Every offer must name the brand, the selling supplier/shop, and the URL of the page that shows the price.
+- Report the price exactly as shown, as a plain number with '.' as the decimal point and no thousands separators.
+- Up to 6 offers, cheapest credible first. If nothing reliable is found, return an empty list and say why in notes (Chinese).
+End your answer with one JSON code block exactly in this shape:
+\`\`\`json
+{"offers":[{"supplier":"","supplierCountry":"VN","brand":"","model":"","productTitle":"","price":"","currency":"VND","priceIncludesVat":null,"terms":"","url":"","pageTitle":""}],"notes":[""]}
+\`\`\``;
+
+export function productQuery(p: { brand: string; model: string; nameZh: string; nameVi: string; nameEn: string; spec: string; unit: string }) {
+  return [
+    `Brand: ${p.brand}`,
+    p.model && `Model / part number: ${p.model}`,
+    p.nameEn && `Name (EN): ${p.nameEn}`,
+    p.nameVi && `Name (VI): ${p.nameVi}`,
+    p.nameZh && `Name (ZH): ${p.nameZh}`,
+    p.spec && `Specification: ${p.spec}`,
+    p.unit && `Unit: ${p.unit}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function collectUrls(x: unknown, out: Set<string>) {
+  if (Array.isArray(x)) x.forEach((v) => collectUrls(v, out));
+  else if (x && typeof x === "object") {
+    for (const [k, v] of Object.entries(x)) {
+      if (k === "url" && typeof v === "string") out.add(v);
+      else collectUrls(v, out);
+    }
+  }
+}
+
+export const claudeWebBackend: WebBackend = async (prompt) => {
+  const { default: Anthropic } = await import("@anthropic-ai/sdk");
+  const client = new Anthropic({ timeout: 300_000, maxRetries: 1 });
+  const messages: { role: "user" | "assistant"; content: unknown }[] = [{ role: "user", content: prompt }];
+  const urls = new Set<string>();
+  let text = "";
+  // A long server-tool turn may pause; send it back so the server continues (bounded).
+  for (let i = 0; i < 4; i++) {
+    const res = await client.messages.create({
+      model: MODEL(),
+      max_tokens: 16000,
+      system: SYSTEM,
+      output_config: { effort: "medium" },
+      tools: [
+        { type: "web_search_20260209", name: "web_search", max_uses: 8 },
+        { type: "web_fetch_20260209", name: "web_fetch", max_uses: 6 },
+      ],
+      messages: messages as never,
+    });
+    collectUrls(res.content, urls);
+    text = res.content.map((b) => (b.type === "text" ? b.text : "")).join("");
+    if (res.stop_reason !== "pause_turn") {
+      if (res.stop_reason === "refusal") text = "";
+      break;
+    }
+    messages.push({ role: "assistant", content: res.content });
+  }
+  return { text, urls: [...urls] };
+};
+
+export function parseOffers(text: string) {
+  const m = text.match(/```json\s*([\s\S]*?)```/i) ?? text.match(/(\{[\s\S]*"offers"[\s\S]*\})\s*$/);
+  if (!m) return null;
+  try {
+    return Result.parse(JSON.parse(m[1]));
+  } catch {
+    return null;
+  }
+}
+
+const normUrl = (u: string) => u.trim().replace(/#.*$/, "").replace(/\/+$/, "").toLowerCase();
+
+/** Keep only offers that are traceable: brand matches, supplier named, price parsed, URL actually retrieved. */
+export function checkOffers(offers: Offer[], productBrand: string, retrieved: string[]): CheckedOffer[] {
+  const seen = new Set(retrieved.map(normUrl));
+  const pb = norm(productBrand);
+  return offers.map((o) => {
+    const problems: string[] = [];
+    if (!o.brand || !norm(o.brand).includes(pb) && !pb.includes(norm(o.brand))) problems.push("品牌不符或缺失");
+    if (!o.supplier?.trim()) problems.push("缺少供应商");
+    let price: string | null = null;
+    try {
+      const d = new Decimal(String(o.price ?? "").replace(/[^\d.]/g, ""));
+      if (d.gt(0)) price = d.toString();
+    } catch {
+      /* invalid */
+    }
+    if (!price) problems.push("没有明确价格");
+    const cur = (o.currency ?? "").toUpperCase().replace("RMB", "CNY").replace("VNĐ", "VND");
+    if (!["VND", "USD", "CNY"].includes(cur)) problems.push(`币种不支持：${o.currency ?? "未知"}`);
+    if (!o.url || !/^https?:\/\//i.test(o.url)) problems.push("缺少来源链接");
+    else if (!seen.has(normUrl(o.url))) problems.push("来源链接不是本次搜索实际打开的页面");
+    return { ...o, price, currency: ["VND", "USD", "CNY"].includes(cur) ? cur : null, ok: problems.length === 0, problems };
+  });
+}
+
+async function loadProduct(db: DB, productId: number) {
+  const [row] = await db
+    .select({ p: products, brand: brands.name })
+    .from(products)
+    .innerJoin(brands, eq(brands.id, products.brandId))
+    .where(eq(products.id, productId));
+  if (!row) throw notFound();
+  return row;
+}
+
+export async function searchWebPrices(db: DB, actor: Actor, productId: number, backend: WebBackend = claudeWebBackend): Promise<WebPriceResult> {
+  if (!canWebPrice(actor.role)) throw forbidden();
+  if (backend === claudeWebBackend && !aiEnabled()) throw new AppError("invalid", "未配置 AI 密钥 / Chưa cấu hình AI");
+  const { p, brand } = await loadProduct(db, productId);
+  const query = productQuery({ ...p, brand });
+  let out: { text: string; urls: string[] };
+  try {
+    out = await backend(`Find current prices for this product:\n${query}`);
+  } catch (e) {
+    console.error("web price search failed", e);
+    throw new AppError("ai_failed", "网络查价失败，请稍后再试 / Tra giá thất bại");
+  }
+  const parsed = parseOffers(out.text);
+  if (!parsed) throw new AppError("ai_failed", "AI 没有返回可用的结果，请稍后再试");
+  await db.insert(auditLog).values({ userId: actor.id, action: "web_price_search", entity: "product", entityId: productId, detail: { offers: parsed.offers.length } });
+  return {
+    productLabel: `${p.sku} · ${brand} · ${p.nameZh}`,
+    offers: checkOffers(parsed.offers, brand, out.urls),
+    notes: parsed.notes,
+    searchedAt: new Date().toISOString(),
+  };
+}
+
+/** The buyer confirmed one offer: store it as a web reference purchase price with its source. */
+export async function saveWebPrice(
+  db: DB,
+  actor: Actor,
+  input: { productId: number; offer: Offer; searchedAt: string; retrievedUrls?: string[] },
+) {
+  if (!canWebPrice(actor.role)) throw forbidden();
+  const { brand } = await loadProduct(db, input.productId);
+  // Re-check on the server; the URL check was done at search time, so only shape checks here.
+  const [checked] = checkOffers([input.offer], brand, [input.offer.url ?? ""]);
+  if (!checked.ok) throw new AppError("invalid", `该报价不可用：${checked.problems.join("；")}`);
+  const supplierId = await ensureSupplier(db, checked.supplier!, checked.supplierCountry || "VN");
+  const today = new Date().toISOString().slice(0, 10);
+  const to = new Date(Date.now() + WEB_PRICE_VALID_DAYS * 86400_000).toISOString().slice(0, 10);
+  const [row] = await db
+    .insert(purchasePrices)
+    .values({
+      productId: input.productId,
+      supplierId,
+      price: checked.price!,
+      currency: checked.currency as "VND" | "USD" | "CNY",
+      taxIncluded: checked.priceIncludesVat ?? false,
+      incoterm: (checked.supplierCountry || "VN").toUpperCase() === "VN" ? "DAP" : "EXW",
+      validFrom: today,
+      validTo: to,
+      sourceType: "web",
+      sourceUrl: checked.url!,
+      retrievedAt: new Date(input.searchedAt),
+      sourceDoc: `AI 网络参考价 · ${checked.pageTitle || checked.productTitle || ""}`.trim(),
+      note: checked.terms ?? "",
+      createdBy: actor.id,
+    })
+    .returning({ id: purchasePrices.id });
+  await db.update(costTasks).set({ status: "done" }).where(eq(costTasks.productId, input.productId));
+  await db.insert(auditLog).values({ userId: actor.id, action: "web_price_confirm", entity: "purchase_price", entityId: row.id, detail: { url: checked.url } });
+  return row.id;
+}

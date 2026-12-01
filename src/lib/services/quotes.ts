@@ -135,6 +135,7 @@ export async function saveLines(
         unitCost: c.unitCost,
         costBreakdown: c.breakdown,
         costExpired: c.costExpired,
+        costFromWeb: c.costFromWeb,
         noCost: c.noCost,
         suggestedPrice: c.suggestedPrice,
         minMarginPct: c.minMarginPct,
@@ -366,6 +367,7 @@ export async function getQuote(db: DB, actor: Actor, quoteId: number) {
         vatRate: trimNum(l.vatRate)!,
         suggestedPrice: trimNum(l.suggestedPrice),
         costExpired: l.costExpired,
+        costFromWeb: l.costFromWeb,
         noCost: l.noCost,
         // Green/red only — no number.
         marginOk: l.noCost || !l.unitPrice ? null : !l.belowMin,

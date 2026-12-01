@@ -5,7 +5,9 @@ import { requireUser } from "@/lib/auth";
 import { act } from "@/lib/action";
 import { AppError, forbidden } from "@/lib/errors";
 import { canEditPurchasePrices } from "@/lib/perm";
-import { commitImport, parseWorkbook } from "@/lib/services/priceImport";
+import { commitImport, parseWorkbook, rowsFromSupplierQuote, validateRow } from "@/lib/services/priceImport";
+import { aiEnabled, aiExtractSupplierQuote } from "@/lib/services/ai";
+import { readInquiryFiles } from "@/lib/services/inquiryFiles";
 
 async function readFile(form: FormData) {
   const file = form.get("file");
@@ -33,6 +35,34 @@ export async function commitImportAction(form: FormData) {
     if (!canEditPurchasePrices(user.role)) throw forbidden();
     const { rows } = await readFile(form);
     return commitImport(await getDb(), user.id, rows);
+  });
+  revalidatePath("/prices");
+  return r;
+}
+
+/** Button-triggered: AI pre-fills purchase-price rows from a supplier quotation. Nothing is saved here. */
+export async function aiReadSupplierQuoteAction(form: FormData) {
+  const user = await requireUser();
+  return act(async () => {
+    if (!canEditPurchasePrices(user.role)) throw forbidden();
+    if (!aiEnabled()) throw new AppError("invalid", "未配置 AI 密钥 / Chưa cấu hình AI");
+    const files = await readInquiryFiles(form.getAll("files").filter((f): f is File => f instanceof File));
+    if (!files.length) throw new AppError("invalid", "请选择供应商报价单文件 / Chọn tệp báo giá NCC");
+    const q = await aiExtractSupplierQuote(files);
+    if (!q) throw new AppError("ai_failed", "AI 未能识别该文件，请改用 Excel 导入或手工录入 / AI không đọc được tệp");
+    return { rows: rowsFromSupplierQuote(q, files.map((f) => f.name).join(", ")), notes: q.notes };
+  });
+}
+
+/** The buyer reviewed (and possibly edited) the AI rows. Every row is validated again on the server. */
+export async function commitReviewedRowsAction(rows: { rowNo: number; values: Record<string, string> }[]) {
+  const user = await requireUser();
+  const r = await act(async () => {
+    if (!canEditPurchasePrices(user.role)) throw forbidden();
+    const checked = rows.map((x) => validateRow(x.rowNo, { ...x.values }));
+    const bad = checked.filter((x) => x.errors.length);
+    if (bad.length) throw new AppError("invalid", `还有 ${bad.length} 行有错误，请修改或删除后再导入`, bad.map((b) => `第 ${b.rowNo} 行：${b.errors.join("；")}`));
+    return commitImport(await getDb(), user.id, checked, "ai_doc");
   });
   revalidatePath("/prices");
   return r;

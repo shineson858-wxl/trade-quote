@@ -88,6 +88,7 @@ export type ProductCosting = {
   breakdown: Record<string, string> | null;
   imported: boolean;
   costExpired: boolean;
+  costFromWeb: boolean;
   noCost: boolean;
   fxMissing: Currency | null;
   suggestedPrice: string | null;
@@ -144,7 +145,7 @@ export async function costProduct(
   const rule = await findRule(db, prod.categoryId, args.customerType);
   let fxMissing: Currency | null = null;
 
-  type Cand = { id: number; supplierName: string; cost: string; breakdown: Record<string, string>; imported: boolean; expired: boolean };
+  type Cand = { id: number; supplierName: string; cost: string; breakdown: Record<string, string>; imported: boolean; expired: boolean; web: boolean };
   const cands: Cand[] = [];
   for (const row of prices) {
     const imported = isImported(row.supplierCountry);
@@ -171,6 +172,7 @@ export async function costProduct(
         breakdown: r.breakdown,
         imported: r.imported,
         expired: row.pp.validTo != null && row.pp.validTo < onDate,
+        web: row.pp.sourceType === "web",
       });
     } catch (e) {
       if (e instanceof FxMissingError) fxMissing = e.currency;
@@ -178,7 +180,9 @@ export async function costProduct(
     }
   }
   // Valid prices first; among them the lowest landed cost. Expired prices only as a fallback reference.
-  const pool = cands.some((c) => !c.expired) ? cands.filter((c) => !c.expired) : cands;
+  // Supplier documents beat AI web reference prices; web prices are used only when nothing else is valid.
+  const tiers = [cands.filter((c) => !c.expired && !c.web), cands.filter((c) => !c.expired), cands];
+  const pool = tiers.find((t) => t.length) ?? [];
   const best = pool.sort((a, b) => new Decimal(a.cost).cmp(b.cost))[0] ?? null;
 
   const [last] = await db
@@ -201,6 +205,7 @@ export async function costProduct(
     breakdown: best?.breakdown ?? null,
     imported: best?.imported ?? false,
     costExpired: best?.expired ?? false,
+    costFromWeb: best?.web ?? false,
     noCost: !best,
     fxMissing,
     suggestedPrice: best && rule ? suggestedPrice(best.cost, rule.markupPct, args.currency) : null,

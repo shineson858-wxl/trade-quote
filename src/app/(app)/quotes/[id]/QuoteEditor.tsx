@@ -12,6 +12,7 @@ import {
   submitAction,
 } from "../actions";
 import { formatMoney, quoteTotals, type Currency } from "@/lib/pricing";
+import { WebPricePanel } from "@/components/WebPricePanel";
 import { CUSTOMER_TYPE_LABEL, EXPORTABLE, STATUS_COLOR, STATUS_LABEL } from "@/lib/labels";
 
 type Line = {
@@ -25,6 +26,7 @@ type Line = {
   vatRate: string;
   suggestedPrice?: string | null;
   costExpired?: boolean;
+  costFromWeb?: boolean;
   noCost?: boolean;
   marginOk?: boolean | null;
   unitCost?: string | null;
@@ -75,7 +77,7 @@ const BREAKDOWN_LABEL: Record<string, string> = {
   landed: "到岸成本 Giá vốn",
 };
 
-export function QuoteEditor({ view, products, canEdit, canApprove }: { view: View; products: Product[]; canEdit: boolean; canApprove: boolean }) {
+export function QuoteEditor({ view, products, canEdit, canApprove, aiEnabled }: { view: View; products: Product[]; canEdit: boolean; canApprove: boolean; aiEnabled: boolean }) {
   const router = useRouter();
   const q = view.quote;
   const editable = canEdit && (q.status === "draft" || q.status === "rejected");
@@ -104,6 +106,15 @@ export function QuoteEditor({ view, products, canEdit, canApprove }: { view: Vie
 
   const update = (i: number, patch: Partial<Line>) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch, dirty: true } : l)));
 
+  /** After a web price is adopted: re-read the product's suggested price (cost stays on the server). */
+  const refreshLine = (i: number, productId: number) =>
+    start(async () => {
+      const r = await productDefaultsAction(q.id, productId);
+      if (!r.ok) return setMsg({ kind: "err", text: r.error });
+      update(i, { unitPrice: r.data.suggestedPrice, suggestedPrice: r.data.suggestedPrice, noCost: r.data.noCost, costExpired: r.data.costExpired, costFromWeb: r.data.costFromWeb, marginOk: null });
+      setMsg({ kind: "ok", text: "已按 AI 网络参考价预填建议售价，请核对后保存 / Đã điền giá đề xuất, vui lòng kiểm tra" });
+    });
+
   const pickProduct = (i: number, key: string) => {
     const p = productByKey.get(key);
     if (!p) return;
@@ -121,6 +132,7 @@ export function QuoteEditor({ view, products, canEdit, canApprove }: { view: Vie
         lastDeal: r.data.lastDeal,
         noCost: r.data.noCost,
         costExpired: r.data.costExpired,
+        costFromWeb: r.data.costFromWeb,
         marginOk: null,
       });
     });
@@ -237,7 +249,11 @@ export function QuoteEditor({ view, products, canEdit, canApprove }: { view: Vie
                       {l.brandName ? <span className="rounded bg-slate-100 px-1">品牌 {l.brandName}</span> : <span className="rounded bg-amber-100 px-1 text-amber-800">未匹配商品 / Chưa chọn hàng</span>}
                       {l.productId && l.noCost && <span className="rounded bg-amber-100 px-1 text-amber-800">无成本参考 / Chưa có giá vốn</span>}
                       {l.costExpired && <span className="rounded bg-amber-100 px-1 text-amber-800">成本已过期 / Giá vốn hết hạn</span>}
+                      {l.costFromWeb && <span className="rounded bg-orange-100 px-1 text-orange-800">AI 网络参考价，未经供应商确认 / Giá tham khảo từ web</span>}
                       {l.suggestedPrice && <span className="rounded bg-sky-50 px-1 text-sky-800">建议价 Giá đề xuất {formatMoney(l.suggestedPrice, cur)}</span>}
+                      {editable && aiEnabled && l.productId && (
+                        <WebPricePanel productId={l.productId} onConfirmed={() => refreshLine(i, l.productId!)} compact />
+                      )}
                       {l.lastDeal && (
                         <span className="rounded bg-violet-50 px-1 text-violet-800">
                           上次{l.lastDeal.status === "won" ? "成交" : "报价"} {formatMoney(l.lastDeal.unitPrice, cur)}（{l.lastDeal.date}）

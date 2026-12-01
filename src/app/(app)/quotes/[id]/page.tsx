@@ -6,6 +6,7 @@ import { canApprove, canQuote, canSeeSales } from "@/lib/perm";
 import { getQuote } from "@/lib/services/quotes";
 import { productIndex } from "@/lib/services/inquiry";
 import { QuoteEditor } from "./QuoteEditor";
+import { aiEnabled } from "@/lib/services/ai";
 
 export default async function QuotePage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requireUser(canSeeSales);
@@ -27,6 +28,7 @@ export default async function QuotePage({ params }: { params: Promise<{ id: stri
       products={products}
       canEdit={canQuote(user.role) && isOwner}
       canApprove={canApprove(user.role)}
+      aiEnabled={aiEnabled()}
     />
   );
 }

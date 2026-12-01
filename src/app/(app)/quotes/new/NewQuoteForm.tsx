@@ -1,43 +1,160 @@
 "use client";
-import { useActionState } from "react";
-import { createFromInquiryAction } from "../actions";
+import { useState, useTransition } from "react";
+import { createFromDraftAction, draftFromInquiryAction } from "../actions";
 import { CUSTOMER_TYPE_LABEL } from "@/lib/labels";
+import type { Draft, DraftLine } from "@/lib/services/autofill";
 
 type C = { id: number; code: string; name: string; type: string };
+type P = { id: number; label: string };
 
-export function NewQuoteForm({ customers, aiEnabled }: { customers: C[]; aiEnabled: boolean }) {
-  const [state, action, pending] = useActionState(createFromInquiryAction, null);
+/**
+ * Two steps: (1) the salesperson presses a button to pre-fill a draft from the inquiry (AI when configured);
+ * (2) they check customer, products and quantities, then confirm. Nothing is saved before step 2.
+ */
+export function NewQuoteForm({ customers, products, aiEnabled, accept }: { customers: C[]; products: P[]; aiEnabled: boolean; accept: string }) {
+  const [customerId, setCustomerId] = useState<number | "">("");
+  const [text, setText] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [lines, setLines] = useState<DraftLine[]>([]);
+  const [err, setErr] = useState<string | null>(null);
+  const [pending, start] = useTransition();
+
+  const recognize = () =>
+    start(async () => {
+      setErr(null);
+      const fd = new FormData();
+      fd.set("inquiry", text);
+      files.forEach((f) => fd.append("files", f));
+      const r = await draftFromInquiryAction(fd);
+      if (!r.ok) return setErr(r.error);
+      setDraft(r.data);
+      setLines(r.data.lines);
+      if (r.data.customerId && !customerId) setCustomerId(r.data.customerId);
+    });
+
+  const confirm = () =>
+    start(async () => {
+      setErr(null);
+      if (!customerId) return setErr("请选择客户 / Chọn khách hàng");
+      const r = await createFromDraftAction({
+        customerId: Number(customerId),
+        inquiryText: text,
+        lines: lines.map((l) => ({ productId: l.productId, item: [l.brand, l.item, l.model, l.spec].filter(Boolean).join(" "), qty: l.qty, unit: l.unit })),
+        deliveryTime: draft?.deliveryTime,
+        deliveryPlace: draft?.deliveryPlace,
+        incoterm: draft?.incoterm,
+        paymentTerms: draft?.paymentTerms,
+        missing: draft?.missing,
+      });
+      if (r && !r.ok) setErr(r.error);
+    });
+
+  const upd = (i: number, patch: Partial<DraftLine>) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
+  const unmatched = lines.filter((l) => !l.productId).length;
+
   return (
-    <form action={action} className="card space-y-3">
-      <div>
-        <label className="label" htmlFor="customerId">客户 / Khách hàng（决定币种、语言、贸易术语）</label>
-        <select id="customerId" name="customerId" className="input" required defaultValue="">
-          <option value="" disabled>请选择 / Chọn khách hàng</option>
-          {customers.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.code} · {c.name} · {CUSTOMER_TYPE_LABEL[c.type]}
-            </option>
-          ))}
-        </select>
-      </div>
-      <div>
-        <label className="label" htmlFor="inquiry">粘贴客户询价 / Dán nội dung yêu cầu báo giá（每行一个商品 / mỗi dòng một mặt hàng）</label>
-        <textarea
-          id="inquiry"
-          name="inquiry"
-          rows={8}
-          className="input font-mono"
-          placeholder={"铁40带丝弯头 200个\nMàn hình 24 inch SL: 5 cái\nPLC S7-1200 x 2"}
-        />
-        <p className="mt-1 text-xs text-slate-500">
-          {aiEnabled
-            ? "AI 拆行：只发送询价文字，不发送任何价格、成本或客户信息。 / Chỉ gửi nội dung yêu cầu, không gửi giá."
-            : "本地规则拆行（未配置 AI）。 / Tách dòng theo quy tắc nội bộ."}
-          可留空，进入报价单后再逐行添加。
+    <div className="space-y-3">
+      <div className="card space-y-3">
+        <div>
+          <label className="label" htmlFor="customerId">客户 / Khách hàng（决定币种、语言、贸易术语；AI 识别后可自动带出）</label>
+          <select id="customerId" className="input" value={customerId} onChange={(e) => setCustomerId(e.target.value ? Number(e.target.value) : "")}>
+            <option value="">请选择 / Chọn khách hàng</option>
+            {customers.map((c) => (
+              <option key={c.id} value={c.id}>{c.code} · {c.name} · {CUSTOMER_TYPE_LABEL[c.type]}</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="label" htmlFor="inquiry">粘贴客户询价 / Dán nội dung yêu cầu báo giá</label>
+          <textarea id="inquiry" rows={7} className="input font-mono" value={text} onChange={(e) => setText(e.target.value)}
+            placeholder={"铁40带丝弯头 200个\nMàn hình 24 inch SL: 5 cái\nPLC S7-1200 x 2"} />
+        </div>
+        <div>
+          <label className="label" htmlFor="files">或上传询价文件 / Hoặc tải tệp（PDF、截图、Excel、邮件，最多 5 个）</label>
+          <input id="files" type="file" multiple accept={accept} disabled={!aiEnabled}
+            onChange={(e) => setFiles(Array.from(e.target.files ?? []))} />
+          {!aiEnabled && <p className="mt-1 text-xs text-amber-700">未配置 AI 密钥：只能用文字，按本地规则拆行。/ Chưa cấu hình AI.</p>}
+        </div>
+        <p className="text-xs text-slate-500">
+          AI 只读取你粘贴或上传的询价内容和商品名称，不会收到任何价格、成本或其他客户的信息。识别结果只是预填，需要你核对后确认才会生成报价单。
         </p>
+        <button type="button" className="btn-primary" disabled={pending || (!text.trim() && !files.length)} onClick={recognize}>
+          {pending && !draft ? "识别中… Đang nhận diện…" : aiEnabled ? "AI 识别预填 / AI điền trước" : "识别预填 / Nhận diện"}
+        </button>
       </div>
-      {state && !state.ok && <p className="text-sm text-red-600">{state.error}</p>}
-      <button className="btn-primary" disabled={pending}>{pending ? "处理中…" : "生成报价单 / Tạo báo giá"}</button>
-    </form>
+
+      {err && <div className="rounded-md border border-red-200 bg-red-50 p-2 text-sm text-red-800">{err}</div>}
+
+      {draft && (
+        <div className="card space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-semibold">核对预填结果 / Kiểm tra kết quả {draft.source === "ai" ? "（AI）" : "（本地规则）"}</h2>
+            <span className="text-xs text-slate-500">{lines.length} 行，{unmatched} 行未匹配商品</span>
+          </div>
+          {draft.customerHint && (
+            <p className="text-sm">
+              询价中的客户：<b>{draft.customerHint}</b>
+              {draft.customerCandidates.length === 0 && <span className="ml-2 text-amber-700">客户档案里没有找到，请在上方选择或先新增客户</span>}
+              {draft.customerCandidates.length > 0 && !draft.customerId && (
+                <span className="ml-2">可能是：{draft.customerCandidates.map((c) => (
+                  <button key={c.id} type="button" className="mr-1 text-sky-700 underline" onClick={() => setCustomerId(c.id)}>{c.label}</button>
+                ))}</span>
+              )}
+            </p>
+          )}
+          <div className="overflow-x-auto">
+            <table className="tbl min-w-[760px]">
+              <thead><tr><th>#</th><th>询价内容</th><th className="min-w-[260px]">匹配商品（含品牌）</th><th>数量</th><th>单位</th><th></th></tr></thead>
+              <tbody>
+                {lines.map((l, i) => (
+                  <tr key={i} className={l.productId ? "" : "bg-amber-50"}>
+                    <td>{i + 1}</td>
+                    <td>
+                      <input className="input" value={l.item} onChange={(e) => upd(i, { item: e.target.value })} />
+                      <div className="mt-1 text-xs text-slate-500">{[l.brand && `品牌 ${l.brand}`, l.model && `型号 ${l.model}`, l.spec].filter(Boolean).join(" · ")}</div>
+                    </td>
+                    <td>
+                      <select className="input" value={l.productId ?? ""} onChange={(e) => upd(i, { productId: e.target.value ? Number(e.target.value) : null, matchedBy: null })}>
+                        <option value="">— 未匹配（报价单里再选）—</option>
+                        {l.candidates.length > 0 && (
+                          <optgroup label="推荐 Gợi ý">
+                            {l.candidates.map((c) => <option key={c.productId} value={c.productId}>{c.label}</option>)}
+                          </optgroup>
+                        )}
+                        <optgroup label="全部商品 Tất cả">
+                          {products.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+                        </optgroup>
+                      </select>
+                      {l.matchedBy && <div className="mt-1 text-xs text-sky-700">{l.matchedBy === "ai" ? "AI 匹配，请核对" : "自动匹配"}</div>}
+                    </td>
+                    <td><input className="input w-24 text-right" inputMode="decimal" value={l.qty} onChange={(e) => upd(i, { qty: e.target.value })} /></td>
+                    <td><input className="input w-20" value={l.unit} onChange={(e) => upd(i, { unit: e.target.value })} /></td>
+                    <td><button type="button" className="btn !px-2 text-xs" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>删</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {(draft.deliveryTime || draft.deliveryPlace || draft.incoterm || draft.paymentTerms) && (
+            <p className="text-sm text-slate-700">
+              {draft.deliveryTime && <>交期：{draft.deliveryTime}　</>}
+              {draft.deliveryPlace && <>交货地：{draft.deliveryPlace}　</>}
+              {draft.incoterm && <>术语：{draft.incoterm}　</>}
+              {draft.paymentTerms && <>付款：{draft.paymentTerms}</>}
+            </p>
+          )}
+          {draft.missing.length > 0 && (
+            <div className="rounded-md border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900">
+              还需要向客户确认：<ul className="list-disc pl-5">{draft.missing.map((m) => <li key={m}>{m}</li>)}</ul>
+            </div>
+          )}
+          <button type="button" className="btn-primary" disabled={pending || !customerId || lines.length === 0} onClick={confirm}>
+            确认，生成报价单 / Xác nhận tạo báo giá
+          </button>
+          <p className="text-xs text-slate-500">生成后系统按价格库计算建议售价，你仍可在报价单里修改。</p>
+        </div>
+      )}
+    </div>
   );
 }
