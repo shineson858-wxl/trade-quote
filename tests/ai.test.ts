@@ -6,7 +6,8 @@ import type { AiBackend, Extraction } from "@/lib/services/ai";
 import { inquiryBlocks } from "@/lib/services/ai";
 import { buildDraft, createQuoteFromDraft } from "@/lib/services/autofill";
 import { commitImport, rowsFromSupplierQuote } from "@/lib/services/priceImport";
-import { checkOffers, saveWebPrice, searchWebPrices, type WebBackend } from "@/lib/services/webPrice";
+import { checkOffers, saveWebPrice, searchWebPrices, signOffer, type WebBackend } from "@/lib/services/webPrice";
+import { products } from "@/db/schema";
 import { costProduct } from "@/lib/services/costing";
 import { getQuote } from "@/lib/services/quotes";
 
@@ -181,10 +182,62 @@ describe("AI web price lookup", () => {
     await expect(searchWebPrices(ctx.db, ctx.actor("finance"), pid, backend)).rejects.toMatchObject({ code: "forbidden" });
   });
 
+  it("a hand-edited (forged) offer is rejected", async () => {
+    const backend: WebBackend = async () => ({ text: answer([offer]), urls: [page] });
+    const pid = ctx.seed.products["SIE-S7-1200"];
+    const r = await searchWebPrices(ctx.db, ctx.actor("sales1"), pid, backend);
+    const forged = { ...r.offers[0], price: "1" };
+    await expect(saveWebPrice(ctx.db, ctx.actor("sales1"), { productId: pid, offer: forged, searchedAt: r.searchedAt })).rejects.toMatchObject({ code: "invalid" });
+  });
+
+  it("one-click pre-fill searches all lines in one call, fills traceable prices, explains gaps, and adopts on confirm", async () => {
+    const calls: string[] = [];
+    const valve = { ...offer, supplier: "Van Việt", brand: "Wafer", model: "DN100", price: "950000", url: "https://van.example.vn/wafer-dn100", productTitle: "Van bướm Wafer DN100" };
+    const webBackend: WebBackend = async (prompt) => {
+      calls.push(prompt);
+      const body = { lines: [{ line: 3, offers: [offer] }, { line: 4, offers: [valve] }, { line: 2, offers: [{ ...offer, brand: "Dell", url: "https://unseen.example/x" }] }], notes: [] };
+      return { text: "```json\n" + JSON.stringify(body) + "\n```", urls: [page, valve.url] };
+    };
+    const { backend } = fakeBackend(extraction, (prompt) => (prompt.includes(`[${ctx.seed.products["SIE-S7-1200"]}]`) ? [{ line: 3, productId: ctx.seed.products["SIE-S7-1200"] }] : []));
+    const d = await buildDraft(ctx.db, { text: "x", files: [] }, backend, { web: true, webBackend });
+    expect(calls).toHaveLength(1);
+    expect(noSecret(calls[0])).toBe(true);
+    expect(d.lines[2].web?.chosen).toBe(0);
+    expect(d.lines[3].web?.chosen).toBe(0);
+    expect(d.lines[1].web?.chosen).toBeNull();
+    expect(d.lines[1].web?.reason).toBeTruthy();
+    const id = await createQuoteFromDraft(ctx.db, ctx.actor("sales1"), {
+      customerId: d.customerId!,
+      inquiryText: "x",
+      webSearchedAt: d.webSearchedAt,
+      lines: d.lines.map((l) => ({ productId: l.productId, item: l.item, qty: l.qty, unit: l.unit, brand: l.brand, model: l.model, spec: l.spec, webOffer: l.web?.chosen != null ? l.web.offers[l.web.chosen] : null })),
+    });
+    const v = await getQuote(ctx.db, ctx.actor("sales1"), id);
+    // Siemens line priced from the web price (8.500.000 incl. VAT 10% → net × 1.25 markup).
+    expect(v.lines[2].costFromWeb).toBe(true);
+    expect(v.lines[2].unitPrice).toBe("9659091");
+    // Unknown valve became a branded product with a traceable web price.
+    expect(v.lines[3].productId).not.toBeNull();
+    expect(v.lines[3].brandName).toBe("Wafer");
+    const [pp] = await ctx.db.select().from(purchasePrices).where(eq(purchasePrices.productId, v.lines[3].productId!));
+    expect(pp.sourceUrl).toBe(valve.url);
+    void products;
+  });
+
+  it("quota error is reported on the draft instead of silently skipping", async () => {
+    const webBackend: WebBackend = async () => {
+      throw Object.assign(new Error("quota"), { status: 503 });
+    };
+    const { backend } = fakeBackend(extraction);
+    const d = await buildDraft(ctx.db, { text: "x", files: [] }, backend, { web: true, webBackend });
+    expect(d.webError).toContain("繁忙");
+  });
+
   it("a supplier document price beats a cheaper web price", async () => {
     const pid = ctx.seed.products["DELL-P2422H"];
     const cheap = { ...offer, brand: "Dell", model: "P2422H", price: "100000", url: "https://x.example/dell" };
-    await saveWebPrice(ctx.db, ctx.actor("buyer"), { productId: pid, offer: cheap, searchedAt: new Date().toISOString() });
+    const at = new Date().toISOString();
+    await saveWebPrice(ctx.db, ctx.actor("buyer"), { productId: pid, offer: { ...cheap, sig: signOffer(cheap, at) }, searchedAt: at });
     const [c] = await ctx.db.select().from(customers).where(eq(customers.code, "C-VN01"));
     const cost = await costProduct(ctx.db, { productId: pid, customerId: c.id, customerType: "domestic", currency: "VND", language: "vi-zh", fx: { VND: "1", CNY: "3550" } });
     expect(cost.costFromWeb).toBe(false);

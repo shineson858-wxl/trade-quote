@@ -1,13 +1,20 @@
 /**
  * AI auto-fill of a quote draft: extract the inquiry, match the customer locally, match products locally first
  * and let the model choose only among catalogue candidates when the local match is unsure.
- * The draft carries no prices; prices are computed by the system when the quote is created.
+ * With web lookup on (one click), every line is then searched on the web in one batched call: each usable offer
+ * has brand, supplier, price and a source page the search opened. Nothing is stored until the quoter confirms;
+ * a line with no traceable offer keeps no price and shows why. Our own prices are never sent to the model.
  */
 import type { DB } from "@/db";
 import { customers } from "@/db/schema";
 import { aiExtract, aiPick, defaultBackend, type AiBackend, type Extraction, type PickRequest } from "./ai";
 import { matchLine, norm, parseInquiry, productIndex, stripDiacritics } from "./inquiry";
 import type { InquiryFile } from "./inquiryFiles";
+import { brands, products } from "@/db/schema";
+import { eq } from "drizzle-orm";
+import { productQuery, saveWebPrice, searchWebPricesBatch, type CheckedOffer, type Offer, type WebBackend } from "./webPrice";
+import { ensureBrand } from "./master";
+import { autoSku } from "./priceImport";
 import { costProduct } from "./costing";
 import { createQuote, saveLines, type Actor, type LineInput } from "./quotes";
 
@@ -23,6 +30,8 @@ export type DraftLine = {
   productId: number | null;
   matchedBy: "local" | "ai" | null;
   candidates: { productId: number; label: string; score: number }[];
+  /** Web lookup for this line: offers (checked) and, when none is usable, the reason. */
+  web?: { offers: CheckedOffer[]; reason: string | null; chosen: number | null };
 };
 
 export type Draft = {
@@ -36,6 +45,9 @@ export type Draft = {
   incoterm: string;
   paymentTerms: string;
   missing: string[];
+  /** Set when the web lookup as a whole did not run (quota, busy, no key). */
+  webError: string | null;
+  webSearchedAt: string | null;
 };
 
 function nameScore(a: string, b: string) {
@@ -65,6 +77,7 @@ export async function buildDraft(
   db: DB,
   input: { text: string; files: InquiryFile[] },
   given?: AiBackend,
+  opts: { web?: boolean; webBackend?: WebBackend } = {},
 ): Promise<Draft> {
   const backend = given ?? (await defaultBackend()) ?? undefined;
   const ex = backend ? await aiExtract(input.text, input.files, backend) : null;
@@ -116,6 +129,32 @@ export async function buildDraft(
     }
   }
 
+  let webError: string | null = null;
+  let webSearchedAt: string | null = null;
+  if (opts.web && lines.length) {
+    const items = [];
+    for (const [i, l] of lines.entries()) {
+      if (l.productId) {
+        const [row] = await db
+          .select({ p: products, brand: brands.name })
+          .from(products)
+          .innerJoin(brands, eq(brands.id, products.brandId))
+          .where(eq(products.id, l.productId));
+        items.push({ line: i + 1, query: productQuery({ ...row.p, brand: row.brand }), brand: row.brand });
+      } else {
+        const q = [l.brand && `Brand: ${l.brand}`, `Product: ${l.item}`, l.model && `Model: ${l.model}`, l.spec && `Specification: ${l.spec}`, l.unit && `Unit: ${l.unit}`];
+        items.push({ line: i + 1, query: q.filter(Boolean).join("\n"), brand: l.brand });
+      }
+    }
+    const res = await searchWebPricesBatch(items, opts.webBackend);
+    webError = res.error;
+    webSearchedAt = res.searchedAt;
+    for (const [line, r] of res.lines) {
+      const okIdx = r.offers.map((o, k) => (o.ok ? k : -1)).filter((k) => k >= 0);
+      lines[line - 1].web = { offers: r.offers, reason: r.reason, chosen: okIdx[0] ?? null };
+    }
+  }
+
   const customerCandidates = await matchCustomer(db, ex?.customer ?? null);
   return {
     source: ex ? "ai" : "local",
@@ -128,13 +167,16 @@ export async function buildDraft(
     incoterm: (ex?.incoterm ?? "").toUpperCase(),
     paymentTerms: ex?.paymentTerms ?? "",
     missing: ex?.missing ?? [],
+    webError,
+    webSearchedAt,
   };
 }
 
 export type DraftConfirm = {
   customerId: number;
   inquiryText: string;
-  lines: { productId: number | null; item: string; qty: string; unit: string }[];
+  lines: { productId: number | null; item: string; qty: string; unit: string; brand?: string | null; model?: string | null; spec?: string | null; webOffer?: (Offer & { sig?: string }) | null }[];
+  webSearchedAt?: string | null;
   deliveryTime?: string;
   deliveryPlace?: string;
   incoterm?: string;
@@ -148,6 +190,11 @@ export async function createQuoteFromDraft(db: DB, actor: Actor, d: DraftConfirm
   const lines: LineInput[] = [];
   for (const l of d.lines) {
     if (!l.item.trim() && !l.productId) continue;
+    // Adopted web price: an unknown product is created with the offer's brand, then the price is stored with its source.
+    if (l.webOffer) {
+      if (!l.productId) l.productId = await productFromOffer(db, l, l.webOffer);
+      await saveWebPrice(db, actor, { productId: l.productId, offer: l.webOffer, searchedAt: d.webSearchedAt ?? new Date().toISOString() });
+    }
     if (l.productId) {
       const c = await costProduct(db, {
         productId: l.productId,
@@ -174,4 +221,17 @@ export async function createQuoteFromDraft(db: DB, actor: Actor, d: DraftConfirm
     ...(exportish && d.deliveryPlace ? { incotermPlace: d.deliveryPlace } : {}),
   });
   return q.id;
+}
+
+async function productFromOffer(db: DB, l: DraftConfirm["lines"][number], o: Offer) {
+  const brandName = (o.brand || l.brand || "").trim();
+  const brandId = await ensureBrand(db, brandName);
+  const model = (o.model || l.model || "").trim();
+  let sku = autoSku({ brand: brandName, model, nameVi: l.item, spec: l.spec ?? undefined });
+  for (let n = 2; (await db.select({ id: products.id }).from(products).where(eq(products.sku, sku))).length; n++) sku = `${sku.replace(/-\d+$/, "")}-${n}`;
+  const [p] = await db
+    .insert(products)
+    .values({ sku, brandId, model, nameZh: l.item, nameVi: l.item, nameEn: o.productTitle ?? "", spec: l.spec ?? "", unit: l.unit || "cái" })
+    .returning({ id: products.id });
+  return p.id;
 }

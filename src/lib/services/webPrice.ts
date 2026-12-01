@@ -6,6 +6,7 @@
  * prices, costs, selling prices or customer data. Nothing is stored until a person confirms an offer.
  */
 import { eq } from "drizzle-orm";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import Decimal from "decimal.js";
 import { z } from "zod";
 import type { DB } from "@/db";
@@ -38,7 +39,23 @@ export const Offer = z.object({
 const Result = z.object({ offers: z.array(Offer), notes: z.array(z.string()).default([]) });
 export type Offer = z.infer<typeof Offer>;
 
-export type CheckedOffer = Offer & { ok: boolean; problems: string[]; price: string | null; currency: string | null };
+export type CheckedOffer = Offer & { ok: boolean; problems: string[]; price: string | null; currency: string | null; sig?: string };
+
+// Offers travel through the browser between search and confirm; a server signature makes sure the
+// confirmed offer is exactly what the search returned (no hand-made prices or links).
+const offerKey = () => process.env.SESSION_SECRET || "dev-only-insecure-secret-change-me";
+const offerPayload = (o: Offer, searchedAt: string) =>
+  JSON.stringify([o.supplier, o.supplierCountry, o.brand, o.model, o.productTitle, o.price, o.currency, o.priceIncludesVat, o.terms, o.url, o.pageTitle, searchedAt]);
+export function signOffer(o: Offer, searchedAt: string) {
+  return createHmac("sha256", offerKey()).update(offerPayload(o, searchedAt)).digest("hex");
+}
+export function verifyOffer(o: Offer & { sig?: string }, searchedAt: string) {
+  if (!o.sig) return false;
+  const a = Buffer.from(o.sig, "hex");
+  const b = Buffer.from(signOffer(o, searchedAt), "hex");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+const signAll = (offers: CheckedOffer[], searchedAt: string) => offers.map((o) => (o.ok ? { ...o, sig: signOffer(o, searchedAt) } : o));
 export type WebPriceResult = { productLabel: string; offers: CheckedOffer[]; notes: string[]; searchedAt: string };
 
 /** Pluggable for tests. Returns the model's final text and every URL the search/fetch tools retrieved. */
@@ -80,7 +97,9 @@ function collectUrls(x: unknown, out: Set<string>) {
   }
 }
 
-export const claudeWebBackend: WebBackend = async (prompt) => {
+export const claudeWebBackend: WebBackend = (prompt) => claudeWebBackendWith(SYSTEM)(prompt);
+
+const claudeWebBackendWith = (system: string): WebBackend => async (prompt) => {
   const { default: Anthropic } = await import("@anthropic-ai/sdk");
   const client = new Anthropic({ timeout: 300_000, maxRetries: 1 });
   const messages: { role: "user" | "assistant"; content: unknown }[] = [{ role: "user", content: prompt }];
@@ -91,7 +110,7 @@ export const claudeWebBackend: WebBackend = async (prompt) => {
     const res = await client.messages.create({
       model: MODEL(),
       max_tokens: 16000,
-      system: SYSTEM,
+      system,
       output_config: { effort: "medium" },
       tools: [
         { type: "web_search_20260209", name: "web_search", max_uses: 8 },
@@ -165,10 +184,10 @@ async function loadProduct(db: DB, productId: number) {
   return row;
 }
 
-async function defaultWebBackend(): Promise<WebBackend | null> {
+async function defaultWebBackend(system = SYSTEM): Promise<WebBackend | null> {
   const p = aiProvider();
-  if (p === "anthropic") return claudeWebBackend;
-  if (p === "gemini") return (await import("./gemini")).geminiWebBackend(SYSTEM);
+  if (p === "anthropic") return claudeWebBackendWith(system);
+  if (p === "gemini") return (await import("./gemini")).geminiWebBackend(system);
   return null;
 }
 
@@ -191,11 +210,12 @@ export async function searchWebPrices(db: DB, actor: Actor, productId: number, g
   const parsed = parseOffers(out.text);
   if (!parsed) throw new AppError("ai_failed", "AI 没有返回可用的结果，请稍后再试");
   await db.insert(auditLog).values({ userId: actor.id, action: "web_price_search", entity: "product", entityId: productId, detail: { offers: parsed.offers.length } });
+  const searchedAt = new Date().toISOString();
   return {
     productLabel: `${p.sku} · ${brand} · ${p.nameZh}`,
-    offers: checkOffers(parsed.offers, brand, out.urls),
+    offers: signAll(checkOffers(parsed.offers, brand, out.urls), searchedAt),
     notes: parsed.notes,
-    searchedAt: new Date().toISOString(),
+    searchedAt,
   };
 }
 
@@ -203,9 +223,10 @@ export async function searchWebPrices(db: DB, actor: Actor, productId: number, g
 export async function saveWebPrice(
   db: DB,
   actor: Actor,
-  input: { productId: number; offer: Offer; searchedAt: string; retrievedUrls?: string[] },
+  input: { productId: number; offer: Offer & { sig?: string }; searchedAt: string },
 ) {
   if (!canWebPrice(actor.role)) throw forbidden();
+  if (!verifyOffer(input.offer, input.searchedAt)) throw new AppError("invalid", "网络价格与查询结果不一致，请重新查价 / Dữ liệu giá không khớp");
   const { brand } = await loadProduct(db, input.productId);
   // Re-check on the server; the URL check was done at search time, so only shape checks here.
   const [checked] = checkOffers([input.offer], brand, [input.offer.url ?? ""]);
@@ -235,4 +256,84 @@ export async function saveWebPrice(
   await db.update(costTasks).set({ status: "done" }).where(eq(costTasks.productId, input.productId));
   await db.insert(auditLog).values({ userId: actor.id, action: "web_price_confirm", entity: "purchase_price", entityId: row.id, detail: { url: checked.url } });
   return row.id;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Batch lookup for the one-click "AI 预填": every inquiry line in ONE grounded call (the free
+// Gemini tier allows very few search calls, so one call per line would hit the quota at once).
+// ---------------------------------------------------------------------------------------------
+export type BatchItem = { line: number; query: string; brand: string | null };
+export type BatchLineResult = { offers: CheckedOffer[]; reason: string | null };
+export type BatchResult = { lines: Map<number, BatchLineResult>; error: string | null; searchedAt: string };
+
+const BatchSchema = z.object({
+  lines: z.array(z.object({ line: z.number().int(), offers: z.array(Offer).default([]), note: z.string().nullable().optional() })),
+  notes: z.array(z.string()).default([]),
+});
+
+export const BATCH_SYSTEM = SYSTEM.replace(
+  /End your answer with one JSON code block[\s\S]*$/,
+  `Several products are listed, each with a line number. Search for each one.
+End your answer with one JSON code block exactly in this shape (up to 3 offers per line):
+\`\`\`json
+{"lines":[{"line":1,"offers":[{"supplier":"","supplierCountry":"VN","brand":"","model":"","productTitle":"","price":"","currency":"VND","priceIncludesVat":null,"terms":"","url":"","pageTitle":""}],"note":"why nothing was found, in Chinese, or null"}],"notes":[]}
+\`\`\``,
+);
+
+export function batchPrompt(items: BatchItem[]) {
+  return "Find current prices for these products:\n\n" + items.map((i) => `Line ${i.line}:\n${i.query}`).join("\n\n");
+}
+
+export function quotaMessage(e: unknown): string {
+  const status = (e as { status?: number }).status;
+  if (status === 429) return "AI 联网搜索额度已用完（免费版每天次数很少），本次没有查价。请稍后再试，或换用付费密钥。";
+  if (status === 503) return "AI 服务繁忙，本次没有查价，请稍后再试。";
+  return "AI 联网查价失败，本次没有查价。";
+}
+
+export async function searchWebPricesBatch(items: BatchItem[], given?: WebBackend, systemOverride?: string): Promise<BatchResult> {
+  const searchedAt = new Date().toISOString();
+  const lines = new Map<number, BatchLineResult>();
+  const searchable = items.filter((i) => {
+    if (!i.brand) {
+      lines.set(i.line, { offers: [], reason: "询价未注明品牌，无法按品牌查价" });
+      return false;
+    }
+    return true;
+  });
+  if (!searchable.length) return { lines, error: null, searchedAt };
+  const backend = given ?? (await defaultWebBackend(systemOverride ?? BATCH_SYSTEM));
+  if (!backend) return { lines, error: "未配置 AI 密钥，没有查价", searchedAt };
+  let out: { text: string; urls: string[] } | null = null;
+  let error: string | null = null;
+  for (let attempt = 0; attempt < 2 && !out; attempt++) {
+    try {
+      out = await backend(batchPrompt(searchable));
+    } catch (e) {
+      error = quotaMessage(e);
+      const status = (e as { status?: number }).status;
+      // Per-minute limits clear quickly: one retry after a short pause.
+      if (status === 429 && attempt === 0) await new Promise((r) => setTimeout(r, 20_000));
+      else break;
+    }
+  }
+  if (!out) return { lines, error, searchedAt };
+  const m = out.text.match(/```json\s*([\s\S]*?)```/i);
+  let parsed: z.infer<typeof BatchSchema> | null = null;
+  try {
+    parsed = m ? BatchSchema.parse(JSON.parse(m[1])) : null;
+  } catch {
+    parsed = null;
+  }
+  if (!parsed) return { lines, error: "AI 没有返回可用的查价结果", searchedAt };
+  for (const it of searchable) {
+    const got = parsed.lines.find((l) => l.line === it.line);
+    const offers = signAll(checkOffers(got?.offers ?? [], it.brand!, out.urls), searchedAt);
+    const ok = offers.filter((o) => o.ok);
+    lines.set(it.line, {
+      offers,
+      reason: ok.length ? null : got?.note || (offers.length ? "找到的结果都不满足品牌、供应商、价格和来源要求" : "网上没有找到带价格的可靠来源"),
+    });
+  }
+  return { lines, error: null, searchedAt };
 }

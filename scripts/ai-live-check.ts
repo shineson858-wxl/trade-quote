@@ -22,11 +22,18 @@ Công ty TNHH Sample Việt Nam cần báo giá:
 4. Van bướm DN100 - 3 cái
 Giao hàng tại Bắc Ninh trong 2 tuần. Cảm ơn!`,
   files: [],
-});
+}, undefined, { web: true });
 console.log(`\n[inquiry pre-fill] ${((Date.now() - t0) / 1000).toFixed(1)}s source=${draft.source} customerId=${draft.customerId}`);
-for (const l of draft.lines) console.log(`  ${l.qty} ${l.unit} | ${l.brand ?? "-"} | ${l.item} → product ${l.productId ?? "none"} (${l.matchedBy ?? "-"})`);
+for (const l of draft.lines) {
+  console.log(`  ${l.qty} ${l.unit} | ${l.brand ?? "-"} | ${l.item} → product ${l.productId ?? "none"} (${l.matchedBy ?? "-"})`);
+  const o = l.web && l.web.chosen != null ? l.web.offers[l.web.chosen] : null;
+  if (o) console.log(`      web: ${o.brand} · ${o.supplier} · ${o.price} ${o.currency} · ${o.url}`);
+  else if (l.web) console.log(`      web: none — ${l.web.reason ?? ""} ${l.web.offers.map((x) => x.problems.join("/")).join(" | ")}`);
+}
+console.log("  web error:", draft.webError);
 console.log("  delivery:", draft.deliveryTime, "|", draft.deliveryPlace, "| missing:", draft.missing.join("; "));
 
+if (process.argv.includes("--skip-single")) process.exit(0);
 const t1 = Date.now();
 const u = seed.users.sales1;
 const web = await searchWebPrices(db, { id: u.id, role: u.role, name: u.name }, seed.products["SIE-S7-1200"]);

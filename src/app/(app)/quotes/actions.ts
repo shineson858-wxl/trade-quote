@@ -30,7 +30,8 @@ export async function draftFromInquiryAction(form: FormData) {
     const text = String(form.get("inquiry") ?? "");
     if (!text.trim() && !files.length) throw new AppError("invalid", "请粘贴询价内容或上传文件 / Dán nội dung hoặc tải tệp");
     if (files.length && !aiEnabled()) throw new AppError("invalid", "识别文件需要 AI（未配置 API 密钥），请先粘贴文字 / Cần AI để đọc tệp");
-    return buildDraft(await getDb(), { text, files });
+    // One click does the whole job: recognise the lines, then look up traceable web prices for them.
+    return buildDraft(await getDb(), { text, files }, undefined, { web: aiEnabled() && form.get("web") !== "0" });
   });
 }
 

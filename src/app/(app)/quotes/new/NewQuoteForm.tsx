@@ -3,6 +3,7 @@ import { useState, useTransition } from "react";
 import { createFromDraftAction, draftFromInquiryAction } from "../actions";
 import { CUSTOMER_TYPE_LABEL } from "@/lib/labels";
 import type { Draft, DraftLine } from "@/lib/services/autofill";
+import { formatMoney } from "@/lib/pricing";
 
 type C = { id: number; code: string; name: string; type: string };
 type P = { id: number; label: string };
@@ -40,7 +41,20 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
       const r = await createFromDraftAction({
         customerId: Number(customerId),
         inquiryText: text,
-        lines: lines.map((l) => ({ productId: l.productId, item: [l.brand, l.item, l.model, l.spec].filter(Boolean).join(" "), qty: l.qty, unit: l.unit })),
+        lines: lines.map((l) => {
+          const offer = l.web && l.web.chosen != null ? l.web.offers[l.web.chosen] : null;
+          return {
+            productId: l.productId,
+            item: l.productId ? [l.brand, l.item, l.model, l.spec].filter(Boolean).join(" ") : l.item,
+            qty: l.qty,
+            unit: l.unit,
+            brand: l.brand,
+            model: l.model,
+            spec: l.spec,
+            webOffer: offer,
+          };
+        }),
+        webSearchedAt: draft?.webSearchedAt,
         deliveryTime: draft?.deliveryTime,
         deliveryPlace: draft?.deliveryPlace,
         incoterm: draft?.incoterm,
@@ -80,7 +94,7 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
           AI 只读取你粘贴或上传的询价内容和商品名称，不会收到任何价格、成本或其他客户的信息。识别结果只是预填，需要你核对后确认才会生成报价单。
         </p>
         <button type="button" className="btn-primary" disabled={pending || (!text.trim() && !files.length)} onClick={recognize}>
-          {pending && !draft ? "识别中… Đang nhận diện…" : aiEnabled ? "AI 识别预填 / AI điền trước" : "识别预填 / Nhận diện"}
+          {pending && !draft ? (aiEnabled ? "识别并联网查价中，约 1–2 分钟… Đang xử lý…" : "识别中… Đang nhận diện…") : aiEnabled ? "AI 识别并查价预填 / AI điền trước" : "识别预填 / Nhận diện"}
         </button>
       </div>
 
@@ -104,8 +118,8 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
             </p>
           )}
           <div className="overflow-x-auto">
-            <table className="tbl min-w-[760px]">
-              <thead><tr><th>#</th><th>询价内容</th><th className="min-w-[260px]">匹配商品（含品牌）</th><th>数量</th><th>单位</th><th></th></tr></thead>
+            <table className="tbl min-w-[1000px]">
+              <thead><tr><th>#</th><th>询价内容</th><th className="min-w-[260px]">匹配商品（含品牌）</th><th className="min-w-[260px]">AI 网络参考价（品牌 · 供应商 · 来源）</th><th>数量</th><th>单位</th><th></th></tr></thead>
               <tbody>
                 {lines.map((l, i) => (
                   <tr key={i} className={l.productId ? "" : "bg-amber-50"}>
@@ -128,6 +142,32 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
                       </select>
                       {l.matchedBy && <div className="mt-1 text-xs text-sky-700">{l.matchedBy === "ai" ? "AI 匹配，请核对" : "自动匹配"}</div>}
                     </td>
+                    <td className="text-xs">
+                      {!l.web ? (
+                        <span className="text-slate-400">—</span>
+                      ) : (
+                        <>
+                          {l.web.offers.some((o) => o.ok) && (
+                            <select className="input text-xs" value={l.web.chosen ?? ""} onChange={(e) => upd(i, { web: { ...l.web!, chosen: e.target.value === "" ? null : Number(e.target.value) } })}>
+                              <option value="">不采用网络价</option>
+                              {l.web.offers.map((o, k) => o.ok && (
+                                <option key={k} value={k}>{o.brand} · {o.supplier} · {formatMoney(o.price, o.currency === "VND" ? "VND" : "USD")} {o.currency}</option>
+                              ))}
+                            </select>
+                          )}
+                          {l.web.chosen != null && (() => {
+                            const o = l.web.offers[l.web.chosen];
+                            return (
+                              <div className="mt-1">
+                                <a className="break-all text-sky-700 underline" href={o.url!} target="_blank" rel="noreferrer noopener">{o.pageTitle || o.url}</a>
+                                <div className="text-slate-500">{o.priceIncludesVat == null ? "含税未知" : o.priceIncludesVat ? "含税" : "不含税"}{o.terms ? ` · ${o.terms}` : ""} · 查询于 {draft.webSearchedAt?.slice(0, 16).replace("T", " ")}</div>
+                              </div>
+                            );
+                          })()}
+                          {l.web.reason && <div className="text-amber-700">未填价格：{l.web.reason}</div>}
+                        </>
+                      )}
+                    </td>
                     <td><input className="input w-24 text-right" inputMode="decimal" value={l.qty} onChange={(e) => upd(i, { qty: e.target.value })} /></td>
                     <td><input className="input w-20" value={l.unit} onChange={(e) => upd(i, { unit: e.target.value })} /></td>
                     <td><button type="button" className="btn !px-2 text-xs" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>删</button></td>
@@ -136,6 +176,14 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
               </tbody>
             </table>
           </div>
+          {draft.webError && (
+            <div className="rounded-md border border-red-200 bg-red-50 p-2 text-sm text-red-800">{draft.webError}</div>
+          )}
+          {draft.webSearchedAt && !draft.webError && (
+            <p className="text-xs text-slate-500">
+              网络参考价来自 AI 联网搜索，每条都有品牌、供应商和来源链接。确认后会存为“AI 网络参考价”（有效 30 天），系统据此计算建议售价；没有可靠来源的行不填价格。
+            </p>
+          )}
           {(draft.deliveryTime || draft.deliveryPlace || draft.incoterm || draft.paymentTerms) && (
             <p className="text-sm text-slate-700">
               {draft.deliveryTime && <>交期：{draft.deliveryTime}　</>}
