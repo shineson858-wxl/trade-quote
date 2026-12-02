@@ -56,7 +56,7 @@ export default async function PrintQuote({ params }: { params: Promise<{ id: str
       <table className="w-full border-collapse text-[12px]">
         <thead>
           <tr className="bg-slate-100">
-            {[L.item, L.description, L.brand, L.unit, L.qty, `${L.price} (${cur})`, ...(q.customerType === "domestic" ? [L.vat] : []), `${L.amount} (${cur})`].map((h) => (
+            {[L.item, L.description, L.brand, L.spec, L.unit, L.qty, `${L.price} (${cur})`, ...(q.customerType === "domestic" ? [L.vat] : []), `${L.amount} (${cur})`].map((h) => (
               <th key={h} className="border border-slate-400 px-1 py-1">{h}</th>
             ))}
           </tr>
@@ -67,6 +67,7 @@ export default async function PrintQuote({ params }: { params: Promise<{ id: str
               <td className="border border-slate-400 px-1 text-center">{l.lineNo}</td>
               <td className="border border-slate-400 px-1 whitespace-pre-wrap">{l.description}</td>
               <td className="border border-slate-400 px-1">{l.brandName}</td>
+              <td className="border border-slate-400 px-1 whitespace-pre-wrap">{l.spec}</td>
               <td className="border border-slate-400 px-1 text-center">{l.unit}</td>
               <td className="border border-slate-400 px-1 text-right">{formatQty(l.qty)}</td>
               <td className="border border-slate-400 px-1 text-right">{formatMoney(l.unitPrice, cur)}</td>

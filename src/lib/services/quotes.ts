@@ -87,6 +87,7 @@ export async function createQuote(db: DB, actor: Actor, input: { customerId: num
 export type LineInput = {
   productId?: number | null;
   description: string;
+  spec?: string | null;
   unit: string;
   qty: string;
   unitPrice?: string | null;
@@ -113,6 +114,7 @@ export async function saveLines(
       lineNo: i++,
       productId: l.productId ?? null,
       description: l.description.trim(),
+      spec: (l.spec ?? "").trim(),
       unit: l.unit.trim(),
       qty: normNum(l.qty) ?? "0",
       // Only a VND price may be typed with dots as thousands separators (45.000 = 45000).
@@ -191,6 +193,7 @@ export async function repriceQuote(db: DB, actor: Actor, quoteId: number, resetP
   for (const l of lines) {
     let unitPrice = l.unitPrice;
     let description = l.description;
+    let spec = l.spec;
     if (l.productId) {
       const c = await costProduct(db, {
         productId: l.productId,
@@ -201,9 +204,10 @@ export async function repriceQuote(db: DB, actor: Actor, quoteId: number, resetP
         fx: fx.rates,
       });
       description = c.description;
+      spec = c.spec;
       if (resetPrices || !unitPrice) unitPrice = c.suggestedPrice;
     }
-    input.push({ productId: l.productId, description, unit: l.unit, qty: l.qty, unitPrice, vatRate: l.vatRate });
+    input.push({ productId: l.productId, description, spec, unit: l.unit, qty: l.qty, unitPrice, vatRate: l.vatRate });
   }
   await audit(db, actor, "reprice", quoteId, { resetPrices, fx });
   return saveLines(db, actor, quoteId, input);
@@ -361,6 +365,7 @@ export async function getQuote(db: DB, actor: Actor, quoteId: number) {
         productId: l.productId,
         brandName: l.brandName,
         description: l.description,
+        spec: l.spec,
         unit: l.unit,
         qty: trimNum(l.qty)!,
         unitPrice: trimNum(l.unitPrice),

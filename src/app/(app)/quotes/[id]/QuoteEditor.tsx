@@ -20,6 +20,7 @@ type Line = {
   productId: number | null;
   brandName: string;
   description: string;
+  spec: string;
   unit: string;
   qty: string;
   unitPrice: string | null;
@@ -125,6 +126,7 @@ export function QuoteEditor({ view, products, canEdit, canApprove, aiEnabled }: 
         productId: p.id,
         brandName: r.data.brandName,
         description: r.data.description,
+        spec: r.data.spec,
         unit: r.data.unit,
         vatRate: r.data.vatRate,
         unitPrice: r.data.suggestedPrice,
@@ -142,7 +144,7 @@ export function QuoteEditor({ view, products, canEdit, canApprove, aiEnabled }: 
     start(async () => {
       const r = await saveQuoteAction(
         q.id,
-        lines.map((l) => ({ productId: l.productId, description: l.description, unit: l.unit, qty: l.qty, unitPrice: l.unitPrice, vatRate: l.vatRate })),
+        lines.map((l) => ({ productId: l.productId, description: l.description, spec: l.spec, unit: l.unit, qty: l.qty, unitPrice: l.unitPrice, vatRate: l.vatRate })),
         header,
       );
       if (!r.ok) return setMsg({ kind: "err", text: r.error, details: r.details });
@@ -206,11 +208,12 @@ export function QuoteEditor({ view, products, canEdit, canApprove, aiEnabled }: 
 
       <div className="card !p-0">
         <div className="overflow-x-auto">
-          <table className="tbl min-w-[900px]">
+          <table className="tbl min-w-[1060px]">
             <thead>
               <tr>
                 <th>#</th>
-                <th className="min-w-[280px]">商品 / Hàng hóa（品牌必填 Thương hiệu）</th>
+                <th className="min-w-[240px]">品名 / Tên hàng（品牌必填 Thương hiệu）</th>
+                <th className="min-w-[160px]">规格型号 / Quy cách, model</th>
                 <th>单位 ĐVT</th>
                 <th className="text-right">数量 SL</th>
                 <th className="text-right">单价 Đơn giá ({cur})</th>
@@ -260,6 +263,13 @@ export function QuoteEditor({ view, products, canEdit, canApprove, aiEnabled }: 
                         </span>
                       )}
                     </div>
+                  </td>
+                  <td>
+                    {editable ? (
+                      <textarea className="input" rows={2} value={l.spec ?? ""} onChange={(e) => update(i, { spec: e.target.value })} />
+                    ) : (
+                      <div className="whitespace-pre-wrap">{l.spec}</div>
+                    )}
                   </td>
                   <td>{editable ? <input className="input w-20" value={l.unit} onChange={(e) => update(i, { unit: e.target.value })} /> : l.unit}</td>
                   <td className="text-right">{editable ? <input className="input w-24 text-right" inputMode="decimal" value={l.qty} onChange={(e) => update(i, { qty: e.target.value })} /> : Number(l.qty)}</td>
@@ -332,7 +342,7 @@ export function QuoteEditor({ view, products, canEdit, canApprove, aiEnabled }: 
         </datalist>
         <div className="flex flex-wrap items-start justify-between gap-3 p-3">
           {editable ? (
-            <button className="btn" onClick={() => setLines((ls) => [...ls, { productId: null, brandName: "", description: "", unit: "", qty: "1", unitPrice: null, vatRate: domestic ? "10" : "0", dirty: true }])}>
+            <button className="btn" onClick={() => setLines((ls) => [...ls, { productId: null, brandName: "", description: "", spec: "", unit: "", qty: "1", unitPrice: null, vatRate: domestic ? "10" : "0", dirty: true }])}>
               + 添加行 Thêm dòng
             </button>
           ) : <span />}

@@ -44,7 +44,8 @@ describe("costing", () => {
     expect(r.supplierName).toBe("Shenzhen Sample Trading");
     expect(r.unitCost).toBe("19063506.4610");
     expect(r.suggestedPrice).toBe("23829383");
-    expect(r.description).toContain("Advantech");
+    expect(r.description).toBe("Máy tính công nghiệp / 工控机");
+    expect(r.spec).toBe("IPC-610L · i5/8G/256G SSD");
     expect(r.breakdown?.importVat).toBeDefined();
   });
 
@@ -193,7 +194,8 @@ describe("quote flow", () => {
     await saveLines(db, sales, q.id, [{ productId: ctx.seed.products["ADV-IPC610"], description: "old", unit: "bộ", qty: "1", unitPrice: "1" }]);
     const v = await repriceQuote(db, sales, q.id, true);
     expect(v.lines[0].unitPrice).toBe("23829383");
-    expect(v.lines[0].description).toContain("Advantech");
+    expect(v.lines[0].description).toBe("Máy tính công nghiệp / 工控机");
+    expect(v.lines[0].spec).toBe("IPC-610L · i5/8G/256G SSD");
     expect(v.lines[0].brandName).toBe("Advantech");
   });
 });

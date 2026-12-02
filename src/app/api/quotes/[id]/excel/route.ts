@@ -37,7 +37,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   ws.addRow([`${L.no}: ${q.quoteNo}${q.revision ? `-R${q.revision}` : ""}`, "", "", "", `${L.date}: ${(q.finalizedAt ?? q.createdAt).toISOString().slice(0, 10)}`]);
   ws.addRow([`${L.to}: ${v.customer.name}`, "", "", "", `${L.validUntil}: ${q.validUntil}`]);
   ws.addRow([]);
-  const headers = [L.item, L.description, L.brand, L.unit, L.qty, `${L.price} (${cur})`, ...(domestic ? [`${L.vat} %`] : []), `${L.amount} (${cur})`];
+  const headers = [L.item, L.description, L.brand, L.spec, L.unit, L.qty, `${L.price} (${cur})`, ...(domestic ? [`${L.vat} %`] : []), `${L.amount} (${cur})`];
   const hr = ws.addRow(headers);
   hr.font = { bold: true };
   hr.eachCell((cell) => {
@@ -51,14 +51,15 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       l.lineNo,
       l.description,
       l.brandName,
+      l.spec,
       l.unit,
       Number(l.qty),
       Number(l.unitPrice ?? 0),
       ...(domestic ? [Number(l.vatRate)] : []),
       amount,
     ]);
-    row.getCell(6).numFmt = numFmt;
-    row.getCell(domestic ? 8 : 7).numFmt = numFmt;
+    row.getCell(7).numFmt = numFmt;
+    row.getCell(domestic ? 9 : 8).numFmt = numFmt;
     row.eachCell((cell) => {
       cell.border = { top: { style: "thin" }, bottom: { style: "thin" }, left: { style: "thin" }, right: { style: "thin" } };
       cell.alignment = { wrapText: true, vertical: "top" };
@@ -80,7 +81,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   if (q.paymentTerms) ws.addRow([`${L.payment}: ${q.paymentTerms}`]);
   if (q.deliveryTime) ws.addRow([`${L.delivery}: ${q.deliveryTime}`]);
   if (q.notes) ws.addRow([`${L.notes}: ${q.notes}`]);
-  [6, 48, 14, 8, 8, 16, 10, 18].slice(0, lastCol).forEach((w, i) => (ws.getColumn(i + 1).width = i === lastCol - 1 ? 18 : w));
+  [6, 36, 14, 28, 8, 8, 16, 10, 18].slice(0, lastCol).forEach((w, i) => (ws.getColumn(i + 1).width = i === lastCol - 1 ? 18 : w));
 
   const buf = await wb.xlsx.writeBuffer();
   const name = `${q.quoteNo}${q.revision ? `-R${q.revision}` : ""}.xlsx`;

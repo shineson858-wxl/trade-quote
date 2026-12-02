@@ -204,9 +204,9 @@ export async function createQuoteFromDraft(db: DB, actor: Actor, d: DraftConfirm
         language: q.language,
         fx: q.fxSnapshot.rates,
       });
-      lines.push({ productId: l.productId, description: c.description, unit: c.unit || l.unit, qty: l.qty || "1", unitPrice: c.suggestedPrice, vatRate: c.vatRate });
+      lines.push({ productId: l.productId, description: c.description, spec: c.spec, unit: c.unit || l.unit, qty: l.qty || "1", unitPrice: c.suggestedPrice, vatRate: c.vatRate });
     } else {
-      lines.push({ productId: null, description: l.item.trim(), unit: l.unit, qty: l.qty || "1", unitPrice: null });
+      lines.push({ productId: null, description: l.item.trim(), spec: [l.model, l.spec].filter(Boolean).join(" · "), unit: l.unit, qty: l.qty || "1", unitPrice: null });
     }
   }
   const exportish = q.customerType !== "domestic";

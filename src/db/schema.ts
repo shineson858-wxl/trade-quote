@@ -253,7 +253,9 @@ export const quoteLines = pgTable(
     lineNo: integer("line_no").notNull(),
     productId: integer("product_id").references(() => products.id),
     brandName: text("brand_name").notNull().default(""),
+    // Product name only (bilingual for domestic quotes); model and specification live in `spec`.
     description: text("description").notNull().default(""),
+    spec: text("spec").notNull().default(""),
     unit: text("unit").notNull().default(""),
     qty: numeric("qty", { precision: 18, scale: 3 }).notNull().default("0"),
     unitPrice: numeric("unit_price", { precision: 18, scale: 4 }),

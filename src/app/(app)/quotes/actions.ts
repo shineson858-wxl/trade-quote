@@ -63,6 +63,7 @@ export async function productDefaultsAction(quoteId: number, productId: number) 
     });
     return {
       description: c.description,
+      spec: c.spec,
       unit: c.unit,
       vatRate: c.vatRate,
       brandName: c.brandName,

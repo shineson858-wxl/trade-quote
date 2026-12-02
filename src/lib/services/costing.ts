@@ -79,6 +79,7 @@ export type ProductCosting = {
   productId: number;
   brandName: string;
   description: string;
+  spec: string;
   unit: string;
   vatRate: string;
   categoryId: number | null;
@@ -97,15 +98,15 @@ export type ProductCosting = {
   lastDeal: { unitPrice: string; status: "quoted" | "won"; date: string } | null;
 };
 
-export function lineDescription(
-  p: { nameZh: string; nameVi: string; nameEn: string; model: string; spec: string },
-  brand: string,
-  language: string,
-) {
-  const extra = [p.model, p.spec].filter(Boolean).join(" ");
-  if (language === "en") return [p.nameEn || p.nameZh, brand, extra].filter(Boolean).join(" - ");
-  const name = p.nameVi && p.nameZh ? `${p.nameVi} / ${p.nameZh}` : p.nameVi || p.nameZh;
-  return [name, brand, extra].filter(Boolean).join(" - ");
+/** Product name as printed on the quote: "Tiếng Việt / 中文" for domestic, English for export. */
+export function lineDescription(p: { nameZh: string; nameVi: string; nameEn: string }, language: string) {
+  if (language === "en") return p.nameEn || p.nameZh || p.nameVi;
+  return p.nameVi && p.nameZh ? `${p.nameVi} / ${p.nameZh}` : p.nameVi || p.nameZh;
+}
+
+/** Model and specification, shown in their own column. */
+export function lineSpec(p: { model: string; spec: string }) {
+  return [p.model, p.spec].filter(Boolean).join(" · ");
 }
 
 /** Cost, suggested price and last deal for one product on one quote. Prices are evaluated at the quote's locked rates. */
@@ -195,7 +196,8 @@ export async function costProduct(
   return {
     productId: prod.id,
     brandName: p.brandName,
-    description: lineDescription(prod, p.brandName, args.language),
+    description: lineDescription(prod, args.language),
+    spec: lineSpec(prod),
     unit: prod.unit,
     vatRate: args.customerType === "domestic" ? prod.vatRate : "0",
     categoryId: prod.categoryId,
