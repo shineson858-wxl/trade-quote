@@ -46,3 +46,16 @@ export const verifyProfileAction = async (p: unknown, f: FormData) =>
     const { verifyImportProfile } = await import("@/lib/services/importCostAi");
     return verifyImportProfile(db, u, Number(x.id));
   }, "/settings/rules")(p, f);
+
+export const fixPendingAction = async (p: unknown, f: FormData) =>
+  formAction(async (db, u, x) => {
+    const { fixPending } = await import("@/lib/services/importPending");
+    const { id, ...rest } = x;
+    return fixPending(db, u, Number(id), Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, String(v)])));
+  }, "/prices/pending")(p, f);
+
+export const dropPendingAction = async (p: unknown, f: FormData) =>
+  formAction(async (db, u, x) => {
+    const { dropPending } = await import("@/lib/services/importPending");
+    return dropPending(db, u, Number(x.id));
+  }, "/prices/pending")(p, f);

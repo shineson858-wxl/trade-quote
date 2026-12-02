@@ -2,6 +2,7 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { getDb } from "@/db";
+import { auditLog } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
 import { act } from "@/lib/action";
 import { canQuote } from "@/lib/perm";
@@ -31,7 +32,17 @@ export async function draftFromInquiryAction(form: FormData) {
     if (!text.trim() && !files.length) throw new AppError("invalid", "请粘贴询价内容或上传文件 / Dán nội dung hoặc tải tệp");
     if (files.length && !aiEnabled()) throw new AppError("invalid", "识别文件需要 AI（未配置 API 密钥），请先粘贴文字 / Cần AI để đọc tệp");
     // One click does the whole job: recognise the lines, then look up traceable web prices for them.
-    return buildDraft(await getDb(), { text, files }, undefined, { web: aiEnabled() && form.get("web") !== "0" });
+    const db = await getDb();
+    const t0 = Date.now();
+    const draft = await buildDraft(db, { text, files }, undefined, { web: aiEnabled() && form.get("web") !== "0" });
+    // Timed for the "draft in ≤ 15 s" target in the monthly report.
+    await db.insert(auditLog).values({
+      userId: user.id,
+      action: "prefill",
+      entity: "quote_draft",
+      detail: { ms: Date.now() - t0, lines: draft.lines.length, source: draft.source, files: files.length, notices: draft.notices.length, webError: draft.webError },
+    });
+    return draft;
   });
 }
 

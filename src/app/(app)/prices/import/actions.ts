@@ -34,7 +34,10 @@ export async function commitImportAction(form: FormData) {
   const r = await act(async () => {
     if (!canEditPurchasePrices(user.role)) throw forbidden();
     const { rows } = await readFile(form);
-    return commitImport(await getDb(), user.id, rows);
+    const file = form.get("file") as File;
+    // Rows that cannot be stored yet (e.g. no brand) go to the "待补品牌" list instead of being dropped.
+    const batch = `${file.name} · ${new Date().toISOString().slice(0, 16).replace("T", " ")}`;
+    return { ...(await commitImport(await getDb(), user.id, rows, "excel", batch)), batch };
   });
   revalidatePath("/prices");
   return r;

@@ -344,3 +344,21 @@ export const quoteCounters = pgTable("quote_counters", {
   day: text("day").primaryKey(),
   seq: integer("seq").notNull().default(0),
 });
+
+// Rows from a price import that could not be stored yet (e.g. missing brand). Buyers fix them in the system
+// ("待补品牌" list) and import them one by one; nothing is lost from the original sheet.
+export const importPending = pgTable(
+  "import_pending",
+  {
+    id: serial("id").primaryKey(),
+    batch: text("batch").notNull(),
+    rowNo: integer("row_no").notNull(),
+    values: jsonb("values").$type<Record<string, string>>().notNull(),
+    errors: jsonb("errors").$type<string[]>().notNull(),
+    // open | resolved | dropped
+    status: text("status").notNull().default("open"),
+    createdBy: integer("created_by").references(() => users.id),
+    createdAt: createdAt(),
+  },
+  (t) => [index("import_pending_status_idx").on(t.status, t.batch)],
+);

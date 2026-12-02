@@ -68,3 +68,31 @@ describe("inquiry parsing", () => {
     expect(m[3].candidates[0].sku).toBe("GF-CR3-8");
   });
 });
+
+describe("待补品牌 list", () => {
+  it("keeps rows without brand, fixes them in place, and counts them as reminders", async () => {
+    const { listPending, fixPending, dropPending } = await import("@/lib/services/importPending");
+    const { navBadges } = await import("@/lib/services/reminders");
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("x");
+    ws.addRow(["Tên hàng", "Thương hiệu", "ĐVT", "Đơn giá", "NCC"]);
+    ws.addRow(["Van bi DN25", "Minh Hòa", "cái", "120000", "Thiên An"]);
+    ws.addRow(["Ống PPR 20", "", "m", "18000", "Thiên An"]);
+    ws.addRow(["Co PPR 20", "", "cái", "5000", "Thiên An"]);
+    const { rows } = await parseWorkbook(Buffer.from(await wb.xlsx.writeBuffer()));
+    const buyer = ctx.actor("buyer");
+    const stats = await commitImport(ctx.db, buyer.id, rows, "excel", "test.xlsx");
+    expect(stats).toMatchObject({ prices: 1, pending: 2 });
+    let open = await listPending(ctx.db, buyer);
+    expect(open).toHaveLength(2);
+    expect((await navBadges(ctx.db, buyer))["/prices/pending"]).toBe(2);
+    await expect(fixPending(ctx.db, buyer, open[0].id, {})).rejects.toMatchObject({ code: "invalid" });
+    await fixPending(ctx.db, buyer, open[0].id, { brand: "Bình Minh" });
+    await dropPending(ctx.db, buyer, open[1].id);
+    open = await listPending(ctx.db, buyer);
+    expect(open).toHaveLength(0);
+    const [b] = await ctx.db.select().from(brands).where(eq(brands.name, "Bình Minh"));
+    expect(b).toBeTruthy();
+    await expect(listPending(ctx.db, ctx.actor("sales1"))).rejects.toMatchObject({ code: "forbidden" });
+  });
+});

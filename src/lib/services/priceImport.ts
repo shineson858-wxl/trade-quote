@@ -7,7 +7,7 @@ import ExcelJS from "exceljs";
 import { and, eq } from "drizzle-orm";
 import Decimal from "decimal.js";
 import type { DB } from "@/db";
-import { auditLog, brands, categories, products, purchasePrices, suppliers } from "@/db/schema";
+import { auditLog, brands, categories, importPending, products, purchasePrices, suppliers } from "@/db/schema";
 import { norm } from "./inquiry";
 
 export const COLUMNS = [
@@ -191,9 +191,18 @@ export function autoSku(v: ImportRow["values"]) {
 
 const truthy = (s?: string) => !!s && /^(y|yes|1|true|是|含|có|co|x)$/i.test(s.trim());
 
-export async function commitImport(db: DB, userId: number, rows: ImportRow[], sourceType: "excel" | "ai_doc" = "excel") {
+export async function commitImport(
+  db: DB,
+  userId: number,
+  rows: ImportRow[],
+  sourceType: "excel" | "ai_doc" = "excel",
+  /** When set, rows with errors are kept in the "待补品牌 / to fix" list under this batch name. */
+  pendingBatch?: string,
+) {
   const good = rows.filter((r) => r.errors.length === 0);
-  const stats = { prices: 0, productsCreated: 0, productsUpdated: 0, brandsCreated: 0, suppliersCreated: 0, skipped: rows.length - good.length };
+  const bad = rows.filter((r) => r.errors.length > 0);
+  const stats = { prices: 0, productsCreated: 0, productsUpdated: 0, brandsCreated: 0, suppliersCreated: 0, skipped: bad.length, pending: 0 };
+
   await db.transaction(async (tx) => {
     const brandCache = new Map<string, number>();
     const supCache = new Map<string, number>();
@@ -284,6 +293,11 @@ export async function commitImport(db: DB, userId: number, rows: ImportRow[], so
     }
     await tx.insert(auditLog).values({ userId, action: "import_prices", entity: "purchase_prices", detail: stats });
   });
+  // Only after the good rows are stored: keep the rest for fixing.
+  if (pendingBatch && bad.length) {
+    await db.insert(importPending).values(bad.map((r) => ({ batch: pendingBatch, rowNo: r.rowNo, values: r.values as Record<string, string>, errors: r.errors, createdBy: userId })));
+    stats.pending = bad.length;
+  }
   return stats;
 }
 
@@ -310,4 +324,14 @@ export function rowsFromSupplierQuote(q: import("./ai").SupplierQuote, fileName:
       sourceDoc: [q.documentNo, fileName].filter(Boolean).join(" · "),
     }),
   );
+}
+
+/** Excel report of rows that could not be imported, with the reasons, for the buyers to fix in their sheets. */
+export async function buildErrorReport(rows: { batch: string; rowNo: number; values: Record<string, string>; errors: string[] }[]) {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("导入问题 Lỗi nhập");
+  ws.addRow(["批次 Lô", "原表行号 Dòng", "问题 Lỗi", ...COLUMNS.map((c) => c.header)]).font = { bold: true };
+  for (const r of rows) ws.addRow([r.batch, r.rowNo, r.errors.join("；"), ...COLUMNS.map((c) => r.values[c.key] ?? "")]);
+  ws.columns.forEach((c, i) => (c.width = i === 2 ? 40 : 16));
+  return Buffer.from(await wb.xlsx.writeBuffer());
 }

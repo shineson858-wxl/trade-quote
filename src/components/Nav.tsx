@@ -15,7 +15,7 @@ export const ROLE_LABEL: Record<string, string> = {
   admin: "管理员 / Quản trị",
 };
 
-export function Nav({ user }: { user: Actor }) {
+export function Nav({ user, badges = {} }: { user: Actor; badges?: Partial<Record<string, number>> }) {
   const r = user.role;
   const items: [string, string, boolean][] = [
     ["/", "首页 Trang chủ", true],
@@ -25,10 +25,12 @@ export function Nav({ user }: { user: Actor }) {
     ["/products", "商品 Hàng hóa", true],
     ["/prices", "采购价 Giá mua", canSeePurchasePrices(r)],
     ["/tasks", "补录 Bổ sung giá", canEditPurchasePrices(r)],
+    ["/prices/pending", "待补品牌 Cần bổ sung", canEditPurchasePrices(r)],
     ["/settings/rules", "定价规则 Quy tắc giá", canEditPricingRules(r) || r === "finance"],
     ["/settings/fx", "汇率 Tỷ giá", canEditFx(r)],
     ["/reports", "报表 Báo cáo", canSeeAllQuotes(r)],
     ["/settings/users", "用户 Người dùng", canManageUsers(r)],
+    ["/settings/audit", "日志 Nhật ký", canManageUsers(r)],
   ];
   return (
     <header className="no-print sticky top-0 z-10 border-b border-slate-200 bg-white">
@@ -53,6 +55,7 @@ export function Nav({ user }: { user: Actor }) {
         {items.filter((i) => i[2]).map(([href, label]) => (
           <Link key={href} href={href} className="rounded-md px-2.5 py-1 whitespace-nowrap text-slate-700 hover:bg-slate-100">
             {label}
+            {badges[href] ? <span className="ml-1 rounded-full bg-red-600 px-1.5 text-[11px] font-semibold text-white">{badges[href]}</span> : null}
           </Link>
         ))}
       </nav>

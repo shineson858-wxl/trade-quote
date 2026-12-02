@@ -13,6 +13,7 @@ export function ImportClient() {
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<{ rows: Row[]; unmapped: string[] } | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [batch, setBatch] = useState<string | null>(null);
   const [pending, start] = useTransition();
   const fd = () => {
     const f = new FormData();
@@ -33,14 +34,26 @@ export function ImportClient() {
             const r = await commitImportAction(fd());
             if (r.ok) {
               const s = r.data;
-              setMsg({ ok: true, text: `已导入 ${s.prices} 条采购价；新增商品 ${s.productsCreated}，更新商品 ${s.productsUpdated}，新增品牌 ${s.brandsCreated}，新增供应商 ${s.suppliersCreated}，跳过 ${s.skipped} 行` });
+              setMsg({ ok: true, text: `已导入 ${s.prices} 条采购价；新增商品 ${s.productsCreated}，更新商品 ${s.productsUpdated}，新增品牌 ${s.brandsCreated}，新增供应商 ${s.suppliersCreated}。${s.pending ? `有 ${s.pending} 行需要补充（如缺品牌），已放进“待补清单”，可在系统里补齐后入库，也可下载问题报告。` : ""}` });
+              setBatch(s.pending ? s.batch : null);
               setPreview(null);
             } else setMsg({ ok: false, text: r.error });
           })}>导入 {good} 行 / Nhập {good} dòng</button>
         )}
         {pending && <span className="text-sm text-slate-500">处理中…</span>}
       </div>
-      {msg && <div className={`rounded-md border p-2 text-sm ${msg.ok ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-red-200 bg-red-50 text-red-800"}`}>{msg.text}</div>}
+      {msg && (
+        <div className={`rounded-md border p-2 text-sm ${msg.ok ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-red-200 bg-red-50 text-red-800"}`}>
+          {msg.text}
+          {batch && (
+            <span className="ml-2">
+              <a className="underline" href="/prices/pending">打开待补清单</a>
+              {" · "}
+              <a className="underline" href={`/api/prices/import-report?batch=${encodeURIComponent(batch)}`}>下载问题报告 (Excel)</a>
+            </span>
+          )}
+        </div>
+      )}
       {preview && (
         <div className="card overflow-x-auto !p-0">
           <div className="p-2 text-sm">
