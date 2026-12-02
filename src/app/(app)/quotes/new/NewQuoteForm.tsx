@@ -1,6 +1,16 @@
 "use client";
-import { useState, useTransition } from "react";
-import { createFromDraftAction, draftFromInquiryAction, lookupPricesAction } from "../actions";
+import { useEffect, useState, useTransition } from "react";
+import { createFromDraftAction, draftFromInquiryAction } from "../actions";
+
+type LookupResponse = { ok: true; data: { lines: [number, NonNullable<DraftLine["web"]>][]; error: string | null; searchedAt: string } } | { ok: false; error: string };
+async function lookupPrices(items: unknown[], opts: { skipVipomall?: boolean; skipAi?: boolean }): Promise<LookupResponse> {
+  try {
+    const res = await fetch("/api/price-lookup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items, ...opts }) });
+    return (await res.json()) as LookupResponse;
+  } catch {
+    return { ok: false, error: "查价请求失败，请检查网络 / Lỗi mạng" };
+  }
+}
 import { CUSTOMER_TYPE_LABEL } from "@/lib/labels";
 import type { Draft, DraftLine } from "@/lib/services/autofill";
 import { formatMoney } from "@/lib/pricing";
@@ -24,6 +34,13 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
   // Price lookup runs after the draft is on screen; the quoter can review (and even confirm) meanwhile.
   const [lookup, setLookup] = useState<{ done: number; total: number; stage: string } | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
+  const [lookupQueue, setLookupQueue] = useState<DraftLine[] | null>(null);
+  useEffect(() => {
+    if (!lookupQueue) return;
+    setLookupQueue(null);
+    void runLookup(lookupQueue);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lookupQueue]);
 
   const applyWeb = (entries: [number, NonNullable<DraftLine["web"]>][]) =>
     setLines((ls) => ls.map((l, i) => {
@@ -39,7 +56,7 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
     // 1) VipoMall, one line at a time so prices appear as they are found.
     for (let k = 0; k < items.length; k++) {
       setLookup({ done: k, total: items.length, stage: "VipoMall" });
-      const r = await lookupPricesAction([items[k]], { skipAi: true });
+      const r = await lookupPrices([items[k]], { skipAi: true });
       if (!r.ok) { errors.push(r.error); continue; }
       if (r.data.error) errors.push(r.data.error);
       const ok = r.data.lines.filter(([, w]) => w.chosen != null);
@@ -50,7 +67,7 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
     const rest = items.filter((it) => !found.has(it.line));
     if (rest.length) {
       setLookup({ done: items.length - rest.length, total: items.length, stage: "AI 联网搜索" });
-      const r = await lookupPricesAction(rest, { skipVipomall: true });
+      const r = await lookupPrices(rest, { skipVipomall: true });
       if (!r.ok) errors.push(r.error);
       else {
         if (r.data.error) errors.push(r.data.error);
@@ -77,7 +94,8 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
       if (!r.ok) return setErr(r.error);
       setDraft(r.data);
       setLines(r.data.lines);
-      if (aiEnabled && r.data.lines.length) void runLookup(r.data.lines);
+      // Started outside this transition (see effect below) so "confirm" stays usable while prices are looked up.
+      if (aiEnabled && r.data.lines.length) setLookupQueue(r.data.lines);
       if (r.data.requiredDate) setRequiredDate(r.data.requiredDate);
       if (r.data.customerId && !customerId) setCustomerId(r.data.customerId);
     });
