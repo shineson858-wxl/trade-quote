@@ -10,7 +10,7 @@ import { customers } from "@/db/schema";
 import { aiExtract, aiPick, defaultBackend, type AiBackend, type Extraction, type PickRequest } from "./ai";
 import { matchLine, norm, parseInquiry, productIndex, stripDiacritics } from "./inquiry";
 import type { InquiryFile } from "./inquiryFiles";
-import { brands, products } from "@/db/schema";
+import { brands, products, quotes } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { productQuery, saveWebPrice, searchWebPricesBatch, type CheckedOffer, type Offer, type WebBackend } from "./webPrice";
 import { ensureBrand } from "./master";
@@ -221,13 +221,14 @@ export async function createQuoteFromDraft(db: DB, actor: Actor, d: DraftConfirm
     }
   }
   const exportish = q.customerType !== "domestic";
-  const notes = [d.deliveryPlace ? `交货地 / Nơi giao: ${d.deliveryPlace}` : "", ...(d.missing?.length ? [`待确认 / Cần hỏi: ${d.missing.join("；")}`] : [])]
+  // Open questions and the delivery place stay internal: they are for the quoter, not the customer's copy.
+  const internalNotes = [d.deliveryPlace ? `交货地 / Nơi giao: ${d.deliveryPlace}` : "", ...(d.missing?.length ? [`待确认 / Cần hỏi: ${d.missing.join("；")}`] : [])]
     .filter(Boolean)
     .join("\n");
+  if (internalNotes) await db.update(quotes).set({ internalNotes }).where(eq(quotes.id, q.id));
   await saveLines(db, actor, q.id, lines, {
     deliveryTime: d.deliveryTime ?? "",
     requiredDate: d.requiredDate || null,
-    notes,
     ...(d.paymentTerms ? { paymentTerms: d.paymentTerms } : {}),
     ...(exportish && d.incoterm ? { incoterm: d.incoterm } : {}),
     ...(exportish && d.deliveryPlace ? { incotermPlace: d.deliveryPlace } : {}),

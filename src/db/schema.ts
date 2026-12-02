@@ -242,6 +242,8 @@ export const quotes = pgTable("quotes", {
   // Exchange rates locked when the quote was priced: { USD: "25400", CNY: "3500", date, source }.
   fxSnapshot: jsonb("fx_snapshot").$type<FxSnapshot>().notNull(),
   inquiryText: text("inquiry_text").notNull().default(""),
+  // Internal only (never printed): open questions from the AI pre-fill, delivery place, etc.
+  internalNotes: text("internal_notes").notNull().default(""),
   notes: text("notes").notNull().default(""),
   submitReason: text("submit_reason").notNull().default(""),
   approvedBy: integer("approved_by").references(() => users.id),

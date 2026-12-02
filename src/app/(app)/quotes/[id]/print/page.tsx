@@ -86,7 +86,7 @@ export default async function PrintQuote({ params }: { params: Promise<{ id: str
           {v.lines.map((l) => (
             <tr key={l.id}>
               <td className={`${cell} text-center`}>{l.lineNo}</td>
-              <td className={`${cell} whitespace-pre-wrap`}>{l.description}</td>
+              <td className={`${cell} min-w-[44mm] whitespace-pre-wrap`}>{l.description}</td>
               <td className={`${cell} whitespace-pre-wrap`}>{l.spec}</td>
               <td className={cell}>{l.brandName}</td>
               <td className={`${cell} text-center`}>{l.unit}</td>

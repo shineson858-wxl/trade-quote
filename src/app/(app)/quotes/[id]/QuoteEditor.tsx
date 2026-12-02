@@ -59,6 +59,7 @@ type View = {
     notes: string;
     validUntil: string;
     requiredDate: string | null;
+    internalNotes: string;
     submitReason: string;
     approvalNote: string;
     fxSnapshot: { date: string; source: string; rates: Record<string, string> };
@@ -203,6 +204,13 @@ export function QuoteEditor({ view, products, canEdit, canApprove, aiEnabled }: 
         </div>
       </div>
 
+      {q.internalNotes && (
+        <div className="no-print whitespace-pre-wrap rounded-md border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900">
+          <b>内部提示（不会印在报价单上）/ Ghi chú nội bộ：</b>
+          {"\n"}
+          {q.internalNotes}
+        </div>
+      )}
       {q.status === "rejected" && q.approvalNote && (
         <div className="rounded-md border border-red-200 bg-red-50 p-2 text-sm text-red-800">负责人退回意见 / Lý do trả lại：{q.approvalNote}</div>
       )}

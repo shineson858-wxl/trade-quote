@@ -87,7 +87,9 @@ describe("AI quote pre-fill", () => {
     expect(v.lines[0].unitPrice).toBe("47917");
     expect(v.lines[0].qty).toBe("200");
     expect(v.quote.deliveryTime).toBe("2 tuần");
-    expect(v.quote.notes).toContain("蝶阀材质未说明");
+    // Open questions are internal: kept off the customer copy.
+    expect(v.quote.internalNotes).toContain("蝶阀材质未说明");
+    expect(v.quote.notes).not.toContain("蝶阀材质未说明");
   });
 
   it("puts files into the request as document / image / text blocks", () => {

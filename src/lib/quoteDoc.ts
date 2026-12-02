@@ -27,7 +27,11 @@ export function conditions(q: { validUntil: string; createdAt: Date; finalizedAt
       ? L(`Điều kiện giao hàng: ${q.incoterm} ${q.incotermPlace}`, `贸易术语：${q.incoterm} ${q.incotermPlace}`, `Trade terms: ${q.incoterm} ${q.incotermPlace} (Incoterms 2020)`)
       : L("Giá sản phẩm chưa bao gồm chi phí vận chuyển và lắp đặt", "单价不包含运输及安装费用", "Prices exclude transport and installation"),
     q.incoterm ? "" : L("Địa điểm giao hàng: Giao tại kho khách hàng chỉ định", "交货地点：客户指定仓库", "Delivery place: warehouse designated by the customer"),
-    q.paymentTerms ? L(`Thanh toán: ${q.paymentTerms}`, `付款方式：${q.paymentTerms}`, `Payment: ${q.paymentTerms}`) : "",
+    q.paymentTerms
+      ? /^(thanh toán|付款|payment)/i.test(q.paymentTerms.trim())
+        ? q.paymentTerms
+        : L(`Thanh toán: ${q.paymentTerms}`, `付款方式：${q.paymentTerms}`, `Payment: ${q.paymentTerms}`)
+      : "",
     q.notes ? L(`Ghi chú: ${q.notes}`, `备注：${q.notes}`, `Notes: ${q.notes}`) : "",
   ];
   return out.filter(Boolean);
