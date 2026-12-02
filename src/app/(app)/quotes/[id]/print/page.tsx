@@ -5,7 +5,9 @@ import { AppError } from "@/lib/errors";
 import { canSeeSales } from "@/lib/perm";
 import { getQuote } from "@/lib/services/quotes";
 import { formatMoney, formatQty } from "@/lib/pricing";
-import { company, docLabels } from "@/lib/quoteDoc";
+import { company, conditions, docLabels } from "@/lib/quoteDoc";
+import fs from "node:fs";
+import path from "node:path";
 import { EXPORTABLE } from "@/lib/labels";
 import { PrintButton } from "./PrintButton";
 
@@ -24,72 +26,114 @@ export default async function PrintQuote({ params }: { params: Promise<{ id: str
   const c = company();
   const cur = q.currency;
   const draft = !EXPORTABLE.includes(q.status);
+  const domestic = q.customerType === "domestic";
+  const hasLogo = brandingExists("logo.png");
+  const showStamp = c.stamp && !draft && brandingExists("stamp.png");
+  const date = (q.finalizedAt ?? q.createdAt).toISOString().slice(0, 10).split("-").reverse().join(".");
+  const valid = q.validUntil.split("-").reverse().join(".");
+  const cell = "border border-slate-500 px-1.5 py-1";
+  const head = [L.item, L.description, L.spec, L.brand, L.unit, L.qty, `${L.price} (${cur})`, ...(domestic ? [L.vat] : []), `${L.amount} (${cur})`];
   return (
-    <div className="relative mx-auto max-w-[210mm] bg-white p-6 text-[13px] print:p-0">
-      <style>{`@page { size: A4; margin: 12mm; } header.no-print{display:none}`}</style>
+    <div className="relative mx-auto max-w-[210mm] bg-white p-6 text-[12.5px] leading-snug print:p-0">
+      <style>{`@page { size: A4; margin: 10mm; } header.no-print{display:none}`}</style>
       {draft && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-6xl font-bold text-red-200 opacity-60 [transform:rotate(-20deg)]">
           {L.draft}
         </div>
       )}
       <div className="no-print mb-3 flex justify-end"><PrintButton /></div>
-      <div className="flex justify-between border-b pb-2">
+      {/* Company header, as on the existing Galaxy quotation template */}
+      <div className="flex items-center gap-4 border-b-2 border-sky-800 pb-2">
+        {hasLogo && <img src="/api/branding/logo" alt="logo" className="h-20 w-auto" />}
         <div>
-          <div className="text-base font-semibold">{c.name}</div>
-          <div>{c.address}</div>
-          {c.taxCode && <div>MST / Tax code: {c.taxCode}</div>}
-          {c.phone && <div>{c.phone}</div>}
-        </div>
-        <div className="text-right">
-          <div className="text-xl font-bold">{L.title}</div>
-          <div>{L.no}: {q.quoteNo}{q.revision ? `-R${q.revision}` : ""}</div>
-          <div>{L.date}: {(q.finalizedAt ?? q.createdAt).toISOString().slice(0, 10)}</div>
-          <div>{L.validUntil}: {q.validUntil}</div>
+          <div className="text-[15px] font-bold text-sky-900">{c.name}</div>
+          {c.nameZh && <div className="text-[14px] font-semibold text-sky-900">{c.nameZh}</div>}
+          {c.taxCode && <div>Mã số thuế (Tax code): {c.taxCode}</div>}
+          <div>Địa chỉ: {c.address}</div>
+          {(c.email || c.phone) && <div>{c.email && `Email: ${c.email}`}{c.email && c.phone ? "　" : ""}{c.phone && `Điện thoại: ${c.phone}`}</div>}
+          {c.bank && <div>{c.bank}</div>}
         </div>
       </div>
-      <div className="my-2">
-        <div>{L.to}: <b>{v.customer.name}</b></div>
-        {v.customer.address && <div>{v.customer.address}</div>}
-        {v.customer.taxCode && <div>MST / Tax code: {v.customer.taxCode}</div>}
-        <div>{L.sales}: {v.salesName}</div>
+      <div className="my-3 text-center text-xl font-bold tracking-wide">{L.title}</div>
+      <div className="grid grid-cols-2 gap-4">
+        <table className="w-full border-collapse">
+          <tbody>
+            <tr><td colSpan={2} className={`${cell} bg-slate-100 font-semibold`}>{L.customerInfo}</td></tr>
+            <tr><td className={`${cell} w-36`}>{L.to}</td><td className={cell}>{v.customer.name}</td></tr>
+            <tr><td className={cell}>{L.address}</td><td className={cell}>{v.customer.address}</td></tr>
+            <tr><td className={cell}>{L.contact}</td><td className={cell}>{v.customer.contact}</td></tr>
+            <tr><td className={cell}>MST / Tax code</td><td className={cell}>{v.customer.taxCode}</td></tr>
+          </tbody>
+        </table>
+        <table className="w-full border-collapse">
+          <tbody>
+            <tr><td colSpan={2} className={`${cell} bg-slate-100 font-semibold`}>{L.quoteInfo}</td></tr>
+            <tr><td className={`${cell} w-36`}>{L.date}</td><td className={cell}>{date}</td></tr>
+            <tr><td className={cell}>{L.no}</td><td className={cell}>{q.quoteNo}{q.revision ? `-R${q.revision}` : ""}</td></tr>
+            <tr><td className={cell}>{L.quoter}</td><td className={cell}>{v.salesName}</td></tr>
+            <tr><td className={cell}>{L.validUntil}</td><td className={cell}>{valid}</td></tr>
+          </tbody>
+        </table>
       </div>
+      <p className="my-2">{L.intro}</p>
       <table className="w-full border-collapse text-[12px]">
         <thead>
           <tr className="bg-slate-100">
-            {[L.item, L.description, L.brand, L.spec, L.unit, L.qty, `${L.price} (${cur})`, ...(q.customerType === "domestic" ? [L.vat] : []), `${L.amount} (${cur})`].map((h) => (
-              <th key={h} className="border border-slate-400 px-1 py-1">{h}</th>
-            ))}
+            {head.map((h) => <th key={h} className={cell}>{h}</th>)}
           </tr>
         </thead>
         <tbody>
           {v.lines.map((l) => (
             <tr key={l.id}>
-              <td className="border border-slate-400 px-1 text-center">{l.lineNo}</td>
-              <td className="border border-slate-400 px-1 whitespace-pre-wrap">{l.description}</td>
-              <td className="border border-slate-400 px-1">{l.brandName}</td>
-              <td className="border border-slate-400 px-1 whitespace-pre-wrap">{l.spec}</td>
-              <td className="border border-slate-400 px-1 text-center">{l.unit}</td>
-              <td className="border border-slate-400 px-1 text-right">{formatQty(l.qty)}</td>
-              <td className="border border-slate-400 px-1 text-right">{formatMoney(l.unitPrice, cur)}</td>
-              {q.customerType === "domestic" && <td className="border border-slate-400 px-1 text-center">{Number(l.vatRate)}%</td>}
-              <td className="border border-slate-400 px-1 text-right">{formatMoney(Number(l.qty) * Number(l.unitPrice ?? 0), cur)}</td>
+              <td className={`${cell} text-center`}>{l.lineNo}</td>
+              <td className={`${cell} whitespace-pre-wrap`}>{l.description}</td>
+              <td className={`${cell} whitespace-pre-wrap`}>{l.spec}</td>
+              <td className={cell}>{l.brandName}</td>
+              <td className={`${cell} text-center`}>{l.unit}</td>
+              <td className={`${cell} text-right`}>{formatQty(l.qty)}</td>
+              <td className={`${cell} text-right`}>{formatMoney(l.unitPrice, cur)}</td>
+              {domestic && <td className={`${cell} text-center`}>{Number(l.vatRate)}%</td>}
+              <td className={`${cell} text-right`}>{formatMoney(Number(l.qty) * Number(l.unitPrice ?? 0), cur)}</td>
             </tr>
           ))}
+          <tr>
+            <td colSpan={head.length - 1} className={`${cell} text-right font-semibold`}>{L.subtotalLong}</td>
+            <td className={`${cell} text-right font-semibold`}>{formatMoney(v.totals.subtotal, cur)}</td>
+          </tr>
+          {v.totals.vatGroups.map((g) => (
+            <tr key={g.rate}>
+              <td colSpan={head.length - 1} className={`${cell} text-right`}>{L.vat} {g.rate}%</td>
+              <td className={`${cell} text-right`}>{formatMoney(g.vat, cur)}</td>
+            </tr>
+          ))}
+          <tr>
+            <td colSpan={head.length - 1} className={`${cell} text-right font-bold`}>{L.totalLong}</td>
+            <td className={`${cell} text-right font-bold`}>{formatMoney(v.totals.total, cur)} {cur}</td>
+          </tr>
         </tbody>
       </table>
-      <div className="mt-2 ml-auto w-80">
-        <div className="flex justify-between"><span>{L.subtotal}</span><span>{formatMoney(v.totals.subtotal, cur)}</span></div>
-        {v.totals.vatGroups.map((g) => (
-          <div key={g.rate} className="flex justify-between"><span>{L.vat} {g.rate}%</span><span>{formatMoney(g.vat, cur)}</span></div>
-        ))}
-        <div className="flex justify-between border-t font-semibold"><span>{L.total}</span><span>{formatMoney(v.totals.total, cur)} {cur}</span></div>
+      <div className="mt-3">
+        <div className="font-semibold">{L.conditions}</div>
+        <ol className="list-decimal pl-5">
+          {conditions(q, q.language).map((t) => <li key={t}>{t}</li>)}
+        </ol>
       </div>
-      <div className="mt-4 space-y-0.5">
-        {q.incoterm && <div>{L.incoterm}: {q.incoterm} {q.incotermPlace} (Incoterms 2020)</div>}
-        {q.paymentTerms && <div>{L.payment}: {q.paymentTerms}</div>}
-        {q.deliveryTime && <div>{L.delivery}: {q.deliveryTime}</div>}
-        {q.notes && <div>{L.notes}: {q.notes}</div>}
+      <div className="mt-6 grid grid-cols-2 text-center font-semibold">
+        <div>{L.signCustomer}</div>
+        <div className="relative">
+          {L.signSeller}
+          {showStamp && (
+            <div className="relative mx-auto mt-1 h-40 w-44">
+              <img src="/api/branding/stamp" alt="" className="absolute inset-0 h-full w-full object-contain" />
+            </div>
+          )}
+          {!showStamp && <div className="h-28" />}
+        </div>
       </div>
     </div>
   );
+}
+
+function brandingExists(file: string) {
+  return fs.existsSync(path.join(process.cwd(), "data", "branding", file));
 }

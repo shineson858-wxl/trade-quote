@@ -15,11 +15,13 @@ import { AppError, conflict, forbidden, notFound } from "@/lib/errors";
 import { canApprove, canQuote, canSeeAllQuotes, canSeeCost, canSeeSales, type Role } from "@/lib/perm";
 import { isBelowMin, isDomestic, marginPct, quoteTotals, type Currency, type CustomerType } from "@/lib/pricing";
 import { costProduct, fxSnapshot, today } from "./costing";
+import { DEFAULT_PAYMENT_TERMS } from "@/lib/quoteDoc";
 
 export type Actor = { id: number; role: Role; name: string };
 
 export const EDITABLE = ["draft", "rejected"] as const;
-export const DEFAULT_VALID_DAYS = 10;
+/** Company practice (existing quotations): valid 3 days. Override with QUOTE_VALID_DAYS. */
+export const DEFAULT_VALID_DAYS = Number(process.env.QUOTE_VALID_DAYS) || 3;
 /** Export incoterms that always need manager approval. */
 export const APPROVAL_INCOTERMS = new Set(["DDP"]);
 
@@ -46,13 +48,14 @@ function addDays(d: string, n: number) {
 }
 
 async function nextQuoteNo(db: DB) {
-  const day = today().replace(/-/g, "").slice(2);
+  // Company numbering, as on existing quotations: BG-2026.09.23-001
+  const day = today().replace(/-/g, ".");
   const [row] = await db
     .insert(quoteCounters)
     .values({ day, seq: 1 })
     .onConflictDoUpdate({ target: quoteCounters.day, set: { seq: sql`${quoteCounters.seq} + 1` } })
     .returning({ seq: quoteCounters.seq });
-  return `Q${day}-${String(row.seq).padStart(3, "0")}`;
+  return `BG-${day}-${String(row.seq).padStart(3, "0")}`;
 }
 
 async function audit(db: DB, actor: Actor, action: string, entityId: number, detail?: unknown) {
@@ -84,7 +87,7 @@ export async function createQuote(db: DB, actor: Actor, input: { customerId: num
       language: languageFor(c.type),
       incoterm: isDomestic(c.type) ? "" : c.defaultIncoterm || DEFAULT_INCOTERM[c.type].term,
       incotermPlace: isDomestic(c.type) ? "" : c.defaultIncotermPlace || DEFAULT_INCOTERM[c.type].place,
-      paymentTerms: c.paymentTerms,
+      paymentTerms: c.paymentTerms || DEFAULT_PAYMENT_TERMS,
       validUntil: addDays(today(), DEFAULT_VALID_DAYS),
       fxSnapshot: fx,
       inquiryText: input.inquiryText ?? "",

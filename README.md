@@ -63,7 +63,9 @@ npm start
 | `DATABASE_URL` | PostgreSQL 连接串；留空则用内嵌 PGlite（只适合开发/试用） |
 | `SESSION_SECRET` | 登录签名密钥，生产必填 |
 | `INSECURE_COOKIE=1` | 只在内网用 http（没有 https）访问时设置 |
-| `COMPANY_NAME` / `COMPANY_ADDRESS` / `COMPANY_TAX_CODE` / `COMPANY_PHONE` | 报价单抬头 |
+| `COMPANY_NAME` / `COMPANY_NAME_ZH` / `COMPANY_ADDRESS` / `COMPANY_TAX_CODE` / `COMPANY_PHONE` / `COMPANY_EMAIL` / `COMPANY_BANK` | 报价单抬头（Logo、公章、签名图片放在 `data/branding/logo.png`、`stamp.png`、`signature.png`） |
+| `COMPANY_STAMP` | `1` = 已定稿的报价单加盖公章（默认不盖） |
+| `QUOTE_VALID_DAYS` | 报价有效期天数，默认 3 |
 | `ANTHROPIC_API_KEY` | 开启 AI 功能（询价预填、供应商报价单识别、网络查价），正式环境使用；放在 `.env.local`，不要提交到仓库 |
 | `GEMINI_API_KEY` | 测试用的 Google Gemini 免费版密钥（https://aistudio.google.com/apikey ，以 `AIza` 开头）。没有 Anthropic 密钥时自动使用。免费版有每日次数限制，Google 可能使用免费版提交的内容，不要用于敏感询价 |
 | `VIPOMALL_BROWSE` | `1` = 一键预填查价时先查 VipoMall（后台浏览器像普通用户一样访问公开搜索页和商品页，一次一页并停顿）。依据与 VipoMall 的合作协议（仅限签约主体自用，不得转给关联公司或第三方）。正式 API 到位后改为 API 模式 |
