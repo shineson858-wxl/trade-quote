@@ -19,6 +19,7 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
   const [draft, setDraft] = useState<Draft | null>(null);
   const [lines, setLines] = useState<DraftLine[]>([]);
   const [err, setErr] = useState<string | null>(null);
+  const [requiredDate, setRequiredDate] = useState("");
   const [pending, start] = useTransition();
 
   const recognize = () =>
@@ -31,6 +32,7 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
       if (!r.ok) return setErr(r.error);
       setDraft(r.data);
       setLines(r.data.lines);
+      if (r.data.requiredDate) setRequiredDate(r.data.requiredDate);
       if (r.data.customerId && !customerId) setCustomerId(r.data.customerId);
     });
 
@@ -56,6 +58,7 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
         }),
         webSearchedAt: draft?.webSearchedAt,
         deliveryTime: draft?.deliveryTime,
+        requiredDate: requiredDate || null,
         deliveryPlace: draft?.deliveryPlace,
         incoterm: draft?.incoterm,
         paymentTerms: draft?.paymentTerms,
@@ -203,6 +206,10 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
               还需要向客户确认：<ul className="list-disc pl-5">{draft.missing.map((m) => <li key={m}>{m}</li>)}</ul>
             </div>
           )}
+          <label className="block max-w-xs">
+            <span className="label">客户要求交期 / Ngày khách cần hàng（供货来不及的行会标红）</span>
+            <input type="date" className="input" value={requiredDate} onChange={(e) => setRequiredDate(e.target.value)} />
+          </label>
           <button type="button" className="btn-primary" disabled={pending || !customerId || lines.length === 0} onClick={confirm}>
             确认，生成报价单 / Xác nhận tạo báo giá
           </button>

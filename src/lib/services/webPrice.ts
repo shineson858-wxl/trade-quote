@@ -187,7 +187,7 @@ async function loadProduct(db: DB, productId: number) {
   return row;
 }
 
-async function defaultWebBackend(system = SYSTEM): Promise<WebBackend | null> {
+export async function defaultWebBackend(system = SYSTEM): Promise<WebBackend | null> {
   const p = aiProvider();
   if (p === "anthropic") return claudeWebBackendWith(system);
   if (p === "gemini") return (await import("./gemini")).geminiWebBackend(system);
@@ -245,6 +245,7 @@ export async function saveWebPrice(
       price: checked.price!,
       currency: checked.currency as "VND" | "USD" | "CNY",
       taxIncluded: checked.priceIncludesVat ?? false,
+      taxKnown: checked.priceIncludesVat != null,
       incoterm: (checked.supplierCountry || "VN").toUpperCase() === "VN" ? "DAP" : "EXW",
       validFrom: today,
       validTo: to,

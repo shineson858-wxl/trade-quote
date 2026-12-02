@@ -73,6 +73,9 @@ export default async function PricesPage({ searchParams }: { searchParams: Promi
               <F label="有效期起 Từ ngày"><input type="date" name="validFrom" className="input" defaultValue={today} /></F>
               <F label="有效期止 Đến ngày"><input type="date" name="validTo" className="input" /></F>
               <F label="来源单据 Chứng từ（报价单号/PI/合同）" className="sm:col-span-2"><input name="sourceDoc" className="input" /></F>
+              <F label="起订量 MOQ"><input name="moq" className="input" inputMode="decimal" /></F>
+              <F label="供货周期（天）Thời gian cung ứng"><input name="leadTimeDays" className="input" inputMode="numeric" /></F>
+              <F label="阶梯价 数量:单价; … Giá theo SL" className="sm:col-span-2"><input name="tierPrices" className="input" placeholder="100:40000; 500:38000" /></F>
             </div>
           </ActionForm>
           <datalist id="sup-list">{supList.map((s) => <option key={s.id} value={s.name}>{s.country}</option>)}</datalist>
@@ -81,7 +84,7 @@ export default async function PricesPage({ searchParams }: { searchParams: Promi
       <div className="card overflow-x-auto !p-0">
         <table className="tbl">
           <thead>
-            <tr><th>商品 Hàng</th><th>品牌</th><th>供应商 NCC</th><th className="text-right">采购价</th><th>术语</th><th>含税</th><th>有效期</th><th>来源单据</th></tr>
+            <tr><th>商品 Hàng</th><th>品牌</th><th>供应商 NCC</th><th className="text-right">采购价</th><th>术语</th><th>含税</th><th>起订/周期/阶梯</th><th>有效期</th><th>来源单据</th></tr>
           </thead>
           <tbody>
             {rows.map((r) => {
@@ -96,7 +99,12 @@ export default async function PricesPage({ searchParams }: { searchParams: Promi
                   </td>
                   <td className="text-right whitespace-nowrap">{formatMoney(r.pp.price, r.pp.currency === "VND" ? "VND" : "USD")} {r.pp.currency}</td>
                   <td>{r.pp.incoterm}</td>
-                  <td>{r.pp.taxIncluded ? "是" : "否"}</td>
+                  <td>{!r.pp.taxKnown ? <span className="text-amber-700">未知</span> : r.pp.taxIncluded ? "是" : "否"}</td>
+                  <td className="whitespace-nowrap">
+                    {r.pp.moq ? <div className="text-xs text-slate-500">起订 {Number(r.pp.moq)}</div> : null}
+                    {r.pp.leadTimeDays != null ? <div className="text-xs text-slate-500">供货 {r.pp.leadTimeDays} 天</div> : null}
+                    {r.pp.tierPrices?.length ? <div className="text-xs text-slate-500">阶梯 {r.pp.tierPrices.map((t) => `${Number(t.minQty)}+:${formatMoney(t.price, r.pp.currency === "VND" ? "VND" : "USD")}`).join("; ")}</div> : null}
+                  </td>
                   <td className="whitespace-nowrap">{r.pp.validFrom} ~ {r.pp.validTo ?? "长期"}{exp && <span className="ml-1 text-xs text-red-600">已过期</span>}</td>
                   <td>
                     {r.pp.sourceType === "web" && <span className="mr-1 rounded bg-orange-100 px-1 text-xs text-orange-800">AI 网络参考价</span>}

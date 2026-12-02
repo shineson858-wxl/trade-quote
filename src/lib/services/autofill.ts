@@ -51,6 +51,7 @@ export type Draft = {
   customerCandidates: { id: number; label: string; score: number }[];
   lines: DraftLine[];
   deliveryTime: string;
+  requiredDate: string | null;
   deliveryPlace: string;
   incoterm: string;
   paymentTerms: string;
@@ -183,6 +184,7 @@ export async function buildDraft(
     customerCandidates,
     lines,
     deliveryTime: ex?.deliveryTime ?? "",
+    requiredDate: ex?.requiredDate && /^\d{4}-\d{2}-\d{2}$/.test(ex.requiredDate) ? ex.requiredDate : null,
     deliveryPlace: ex?.deliveryPlace ?? "",
     incoterm: (ex?.incoterm ?? "").toUpperCase(),
     paymentTerms: ex?.paymentTerms ?? "",
@@ -199,6 +201,7 @@ export type DraftConfirm = {
   lines: { productId: number | null; item: string; qty: string; unit: string; brand?: string | null; model?: string | null; spec?: string | null; webOffer?: (Offer & { sig?: string }) | null }[];
   webSearchedAt?: string | null;
   deliveryTime?: string;
+  requiredDate?: string | null;
   deliveryPlace?: string;
   incoterm?: string;
   paymentTerms?: string;
@@ -208,6 +211,8 @@ export type DraftConfirm = {
 /** Create the quote from a reviewed draft. Prices come from the price database here, never from the model. */
 export async function createQuoteFromDraft(db: DB, actor: Actor, d: DraftConfirm) {
   const q = await createQuote(db, actor, { customerId: d.customerId, inquiryText: d.inquiryText });
+  // The quoter confirmed these matches: remember the customer's wording as an alias (any language).
+  for (const l of d.lines) if (l.productId && l.item.trim()) await rememberAlias(db, l.productId, l.item);
   const lines: LineInput[] = [];
   for (const l of d.lines) {
     if (!l.item.trim() && !l.productId) continue;
@@ -224,6 +229,7 @@ export async function createQuoteFromDraft(db: DB, actor: Actor, d: DraftConfirm
         currency: q.currency,
         language: q.language,
         fx: q.fxSnapshot.rates,
+        qty: l.qty || "1",
       });
       lines.push({ productId: l.productId, description: c.description, spec: c.spec, unit: c.unit || l.unit, qty: l.qty || "1", unitPrice: c.suggestedPrice, vatRate: c.vatRate });
     } else {
@@ -236,6 +242,7 @@ export async function createQuoteFromDraft(db: DB, actor: Actor, d: DraftConfirm
     .join("\n");
   await saveLines(db, actor, q.id, lines, {
     deliveryTime: d.deliveryTime ?? "",
+    requiredDate: d.requiredDate || null,
     notes,
     ...(d.paymentTerms ? { paymentTerms: d.paymentTerms } : {}),
     ...(exportish && d.incoterm ? { incoterm: d.incoterm } : {}),
@@ -255,4 +262,16 @@ async function productFromOffer(db: DB, l: DraftConfirm["lines"][number], o: Off
     .values({ sku, brandId, model, nameZh: l.item, nameVi: l.item, nameEn: o.productTitle ?? "", spec: l.spec ?? "", unit: l.unit || "cái" })
     .returning({ id: products.id });
   return p.id;
+}
+
+/** Add the customer's wording to the product's aliases unless it is already a known name or alias. */
+export async function rememberAlias(db: DB, productId: number, text: string) {
+  const alias = text.replace(/\|/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+  if (alias.length < 3) return;
+  const [p] = await db.select().from(products).where(eq(products.id, productId));
+  if (!p) return;
+  const known = [p.nameZh, p.nameVi, p.nameEn, p.sku, p.model, ...p.aliases.split("|")].map((x) => norm(x)).filter(Boolean);
+  if (known.includes(norm(alias))) return;
+  const aliases = [...p.aliases.split("|").filter(Boolean), alias].slice(-30).join("|");
+  await db.update(products).set({ aliases }).where(eq(products.id, productId));
 }

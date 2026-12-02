@@ -44,6 +44,7 @@ const extraction: Extraction = {
     { item: "van bướm", brand: "Wafer", model: null, spec: "DN100", qty: "3", unit: "cái" },
   ],
   deliveryTime: "2 tuần",
+  requiredDate: "2099-01-15",
   deliveryPlace: "Bắc Ninh",
   incoterm: null,
   paymentTerms: null,
@@ -83,7 +84,7 @@ describe("AI quote pre-fill", () => {
       missing: d.missing,
     });
     const v = await getQuote(ctx.db, ctx.actor("sales1"), id);
-    expect(v.lines[0].unitPrice).toBe("54167");
+    expect(v.lines[0].unitPrice).toBe("47917");
     expect(v.lines[0].qty).toBe("200");
     expect(v.quote.deliveryTime).toBe("2 tuần");
     expect(v.quote.notes).toContain("蝶阀材质未说明");
@@ -213,9 +214,9 @@ describe("AI web price lookup", () => {
       lines: d.lines.map((l) => ({ productId: l.productId, item: l.item, qty: l.qty, unit: l.unit, brand: l.brand, model: l.model, spec: l.spec, webOffer: l.web?.chosen != null ? l.web.offers[l.web.chosen] : null })),
     });
     const v = await getQuote(ctx.db, ctx.actor("sales1"), id);
-    // Siemens line priced from the web price (8.500.000 incl. VAT 10% → net × 1.25 markup).
+    // Siemens line priced from the web price (8.500.000 incl. VAT 10% → net × 1.15 markup).
     expect(v.lines[2].costFromWeb).toBe(true);
-    expect(v.lines[2].unitPrice).toBe("9659091");
+    expect(v.lines[2].unitPrice).toBe("8886364");
     // Unknown valve became a branded product with a traceable web price.
     expect(v.lines[3].productId).not.toBeNull();
     expect(v.lines[3].brandName).toBe("Wafer");
@@ -364,5 +365,36 @@ describe("model numbers guard product matching", () => {
     const { backend } = fakeBackend(ex, () => [{ line: 1, productId: ctx.seed.products["SIE-S7-1200"] }]);
     const d = await buildDraft(ctx.db, { text: "x", files: [] }, backend);
     expect(d.lines[0].productId).toBeNull();
+  });
+});
+
+describe("PRD V1.4 AI pieces", () => {
+  it("remembers a confirmed customer wording as an alias", async () => {
+    const { rememberAlias } = await import("@/lib/services/autofill");
+    const pid = ctx.seed.products["DELL-P2422H"];
+    await rememberAlias(ctx.db, pid, "màn Dell 24 in văn phòng");
+    await rememberAlias(ctx.db, pid, "màn Dell 24 in văn phòng");
+    const [p] = await ctx.db.select().from(products).where(eq(products.id, pid));
+    expect(p.aliases.split("|").filter((a) => a === "màn Dell 24 in văn phòng")).toHaveLength(1);
+  });
+
+  it("AI import cost standards are saved as drafts with sources and ignored until verified", async () => {
+    const { lookupImportCosts, verifyImportProfile } = await import("@/lib/services/importCostAi");
+    const { findImportProfile } = await import("@/lib/services/costing");
+    const { importCostProfiles } = await import("@/db/schema");
+    const backend: WebBackend = async () => ({
+      text: "```json\n" + JSON.stringify({ hsCode: "8471.50", dutyPct: "0", importVatPct: "10", freightPct: "2", insurancePct: null, clearancePct: "1", localDeliveryPct: null, sources: [{ url: "https://www.customs.gov.vn/tariff", title: "Biểu thuế", covers: "duty, VAT" }], notes: ["Form E 0%"] }) + "\n```",
+      urls: ["https://www.customs.gov.vn/tariff"],
+    });
+    const mgr = ctx.actor("manager");
+    const id = await lookupImportCosts(ctx.db, mgr, { categoryId: ctx.seed.categories.IPC, originCountry: "TW" }, backend);
+    const [draft] = await ctx.db.select().from(importCostProfiles).where(eq(importCostProfiles.id, id));
+    expect(draft.status).toBe("draft");
+    expect(draft.sourceUrl).toContain("customs.gov.vn");
+    // Draft for IPC/TW is not used: the default profile still applies (freight 5%).
+    expect((await findImportProfile(ctx.db, ctx.seed.categories.IPC, "TW"))?.freightPct).toBe("5.000");
+    await expect(lookupImportCosts(ctx.db, ctx.actor("sales1"), { categoryId: null, originCountry: "CN" }, backend)).rejects.toMatchObject({ code: "forbidden" });
+    await verifyImportProfile(ctx.db, mgr, id);
+    expect((await findImportProfile(ctx.db, ctx.seed.categories.IPC, "TW"))?.freightPct).toBe("2.000");
   });
 });

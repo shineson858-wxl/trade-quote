@@ -13,7 +13,7 @@ import {
 } from "@/db/schema";
 import { AppError, conflict, forbidden, notFound } from "@/lib/errors";
 import { canApprove, canQuote, canSeeAllQuotes, canSeeCost, canSeeSales, type Role } from "@/lib/perm";
-import { isBelowMin, marginPct, quoteTotals, type Currency, type CustomerType } from "@/lib/pricing";
+import { isBelowMin, isDomestic, marginPct, quoteTotals, type Currency, type CustomerType } from "@/lib/pricing";
 import { costProduct, fxSnapshot, today } from "./costing";
 
 export type Actor = { id: number; role: Role; name: string };
@@ -23,11 +23,21 @@ export const DEFAULT_VALID_DAYS = 10;
 /** Export incoterms that always need manager approval. */
 export const APPROVAL_INCOTERMS = new Set(["DDP"]);
 
+/** Default trade terms per customer type (customer record can override). China: FCA Hữu Nghị by land; FOB Hải Phòng by sea. */
+export const DEFAULT_INCOTERM: Record<CustomerType, { term: string; place: string }> = {
+  domestic: { term: "", place: "" },
+  export: { term: "FOB", place: "Hai Phong Port" },
+  epe: { term: "DAP", place: "" },
+  export_cn: { term: "FCA", place: "Hữu Nghị border gate (友谊关), Lạng Sơn" },
+};
+
 export function currencyFor(type: CustomerType): Currency {
-  return type === "domestic" ? "VND" : "USD";
+  return isDomestic(type) ? "VND" : "USD";
 }
 export function languageFor(type: CustomerType) {
-  return type === "domestic" ? "vi-zh" : "en";
+  if (type === "domestic") return "vi-zh";
+  if (type === "export_cn") return "zh-en";
+  return "en";
 }
 function addDays(d: string, n: number) {
   const x = new Date(d + "T00:00:00Z");
@@ -72,8 +82,8 @@ export async function createQuote(db: DB, actor: Actor, input: { customerId: num
       customerType: c.type,
       currency: currencyFor(c.type),
       language: languageFor(c.type),
-      incoterm: c.type === "domestic" ? "" : c.defaultIncoterm || (c.type === "epe" ? "DAP" : "FOB"),
-      incotermPlace: c.type === "domestic" ? "" : c.defaultIncotermPlace || (c.type === "epe" ? "" : "Hai Phong Port"),
+      incoterm: isDomestic(c.type) ? "" : c.defaultIncoterm || DEFAULT_INCOTERM[c.type].term,
+      incotermPlace: isDomestic(c.type) ? "" : c.defaultIncotermPlace || DEFAULT_INCOTERM[c.type].place,
       paymentTerms: c.paymentTerms,
       validUntil: addDays(today(), DEFAULT_VALID_DAYS),
       fxSnapshot: fx,
@@ -100,7 +110,7 @@ export async function saveLines(
   actor: Actor,
   quoteId: number,
   lines: LineInput[],
-  header?: Partial<{ incoterm: string; incotermPlace: string; paymentTerms: string; deliveryTime: string; notes: string; validUntil: string }>,
+  header?: Partial<{ incoterm: string; incotermPlace: string; paymentTerms: string; deliveryTime: string; notes: string; validUntil: string; requiredDate: string | null }>,
 ) {
   const q = await loadQuoteForActor(db, actor, quoteId);
   if (!canQuote(actor.role) || (q.salesUserId !== actor.id && actor.role !== "manager")) throw forbidden();
@@ -119,7 +129,7 @@ export async function saveLines(
       qty: normNum(l.qty) ?? "0",
       // Only a VND price may be typed with dots as thousands separators (45.000 = 45000).
       unitPrice: normNum(l.unitPrice, q.currency === "VND"),
-      vatRate: q.customerType === "domestic" ? (normNum(l.vatRate) ?? "10") : "0",
+      vatRate: isDomestic(q.customerType) ? (normNum(l.vatRate) ?? "10") : "0",
     };
     if (l.productId) {
       const c = await costProduct(db, {
@@ -129,6 +139,7 @@ export async function saveLines(
         currency: q.currency,
         language: q.language,
         fx: q.fxSnapshot.rates,
+        qty: base.qty,
       });
       rows.push({
         ...base,
@@ -138,6 +149,10 @@ export async function saveLines(
         costBreakdown: c.breakdown,
         costExpired: c.costExpired,
         costFromWeb: c.costFromWeb,
+        costSourceType: c.costSourceType,
+        costTaxKnown: c.costTaxKnown,
+        costTaxIncluded: c.costTaxIncluded,
+        leadTimeDays: c.leadTimeDays,
         noCost: c.noCost,
         suggestedPrice: c.suggestedPrice,
         minMarginPct: c.minMarginPct,
@@ -152,7 +167,7 @@ export async function saveLines(
     // Optimistic lock: only proceed if the quote is still editable.
     const upd = await tx
       .update(quotes)
-      .set({ updatedAt: new Date(), ...(header ?? {}) })
+      .set({ updatedAt: new Date(), ...(header ?? {}), ...(header && "requiredDate" in header ? { requiredDate: header.requiredDate || null } : {}) })
       .where(and(eq(quotes.id, quoteId), inArray(quotes.status, [...EDITABLE])))
       .returning({ id: quotes.id });
     if (upd.length === 0) throw conflict();
@@ -202,6 +217,7 @@ export async function repriceQuote(db: DB, actor: Actor, quoteId: number, resetP
         currency: q.currency,
         language: q.language,
         fx: fx.rates,
+        qty: l.qty,
       });
       description = c.description;
       spec = c.spec;
@@ -229,7 +245,7 @@ export function validateQuote(
     if (l.unitPrice == null || !(Number(l.unitPrice) > 0)) errs.push(`${tag}：单价为空或为 0 / đơn giá trống hoặc bằng 0`);
   }
   if (!q.paymentTerms.trim()) errs.push("缺少付款条件 / Thiếu điều kiện thanh toán");
-  if (q.customerType !== "domestic") {
+  if (!isDomestic(q.customerType)) {
     if (!q.incoterm.trim()) errs.push("外贸报价缺少贸易术语 / Missing incoterm");
     if (!q.incotermPlace.trim()) errs.push("贸易术语缺少地点 / Incoterm place is required");
   }
@@ -351,7 +367,7 @@ export async function getQuote(db: DB, actor: Actor, quoteId: number) {
   const [sales] = await db.select({ name: users.name }).from(users).where(eq(users.id, q.salesUserId));
   const lines = await db.select().from(quoteLines).where(eq(quoteLines.quoteId, quoteId)).orderBy(asc(quoteLines.lineNo));
   const showCost = canSeeCost(actor.role);
-  const totals = quoteTotals(lines, q.currency, q.customerType === "domestic");
+  const totals = quoteTotals(lines, q.currency, isDomestic(q.customerType));
   return {
     quote: q,
     customer: cust,
@@ -374,6 +390,9 @@ export async function getQuote(db: DB, actor: Actor, quoteId: number) {
         costExpired: l.costExpired,
         costFromWeb: l.costFromWeb,
         noCost: l.noCost,
+        leadTimeDays: l.leadTimeDays,
+        // Supply lead time cannot meet the date the customer asked for.
+        lateRisk: lateRisk(q.requiredDate, l.leadTimeDays),
         // Green/red only — no number.
         marginOk: l.noCost || !l.unitPrice ? null : !l.belowMin,
       };
@@ -384,6 +403,9 @@ export async function getQuote(db: DB, actor: Actor, quoteId: number) {
         marginPct: marginPct(l.unitPrice, l.unitCost),
         minMarginPct: l.minMarginPct,
         costBreakdown: l.costBreakdown,
+        costSourceType: l.costSourceType,
+        costTaxKnown: l.costTaxKnown,
+        costTaxIncluded: l.costTaxIncluded,
       };
     }),
   };
@@ -420,4 +442,12 @@ export async function listQuotes(db: DB, actor: Actor, opts: { status?: string }
 /** "200.000" -> "200", "45000.0000" -> "45000": numeric columns come back padded from PostgreSQL. */
 function trimNum(v: string | null): string | null {
   return v == null ? null : new Decimal(v).toString();
+}
+
+/** True when today + lead time is after the customer's required date. */
+export function lateRisk(requiredDate: string | null, leadTimeDays: number | null, todayStr = today()) {
+  if (!requiredDate || leadTimeDays == null) return false;
+  const d = new Date(todayStr + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() + leadTimeDays);
+  return d.toISOString().slice(0, 10) > requiredDate;
 }

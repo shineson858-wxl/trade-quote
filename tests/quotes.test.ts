@@ -43,7 +43,7 @@ describe("costing", () => {
     expect(r.brandName).toBe("Advantech");
     expect(r.supplierName).toBe("Shenzhen Sample Trading");
     expect(r.unitCost).toBe("19063506.4610");
-    expect(r.suggestedPrice).toBe("23829383");
+    expect(r.suggestedPrice).toBe("21923032");
     expect(r.description).toBe("Máy tính công nghiệp / 工控机");
     expect(r.spec).toBe("IPC-610L · i5/8G/256G SSD");
     expect(r.breakdown?.importVat).toBeDefined();
@@ -193,9 +193,53 @@ describe("quote flow", () => {
     const q = await createQuote(db, sales, { customerId: c.id });
     await saveLines(db, sales, q.id, [{ productId: ctx.seed.products["ADV-IPC610"], description: "old", unit: "bộ", qty: "1", unitPrice: "1" }]);
     const v = await repriceQuote(db, sales, q.id, true);
-    expect(v.lines[0].unitPrice).toBe("23829383");
+    expect(v.lines[0].unitPrice).toBe("21923032");
     expect(v.lines[0].description).toBe("Máy tính công nghiệp / 工控机");
     expect(v.lines[0].spec).toBe("IPC-610L · i5/8G/256G SSD");
     expect(v.lines[0].brandName).toBe("Advantech");
+  });
+});
+
+describe("PRD V1.4", () => {
+  it("export to China: USD, no VAT, FCA Hữu Nghị, Chinese-English, falls back to the export rule", async () => {
+    const sales = ctx.actor("sales1");
+    const [c] = await db.insert(customers).values({ code: "C-CN01", name: "深圳样例公司", type: "export_cn" }).returning();
+    const q = await createQuote(db, sales, { customerId: c.id });
+    expect(q.currency).toBe("USD");
+    expect(q.language).toBe("zh-en");
+    expect(q.incoterm).toBe("FCA");
+    expect(q.incotermPlace).toContain("友谊关");
+    const v = await saveLines(db, sales, q.id, [{ productId: ctx.seed.products["ADV-IPC610"], description: "x", unit: "set", qty: "1", unitPrice: "1000" }]);
+    expect(v.lines[0].vatRate).toBe("0");
+    const cost = await costProduct(db, { productId: ctx.seed.products["ADV-IPC610"], customerId: c.id, customerType: "export_cn", currency: "USD", language: "zh-en", fx: FX });
+    expect(cost.description).toBe("工控机 / Industrial PC");
+    expect(cost.suggestedPrice).not.toBeNull();
+    expect(v.totals.vatTotal).toBe("0.00");
+  });
+
+  it("quantity breaks pick the purchase price for the quoted quantity", async () => {
+    const { priceForQty } = await import("@/lib/services/costing");
+    const tiers = [{ minQty: "100", price: "40000" }, { minQty: "500", price: "38000" }];
+    expect(priceForQty("45000", tiers, "10")).toBe("45000");
+    expect(priceForQty("45000", tiers, "100")).toBe("40000");
+    expect(priceForQty("45000", tiers, "800")).toBe("38000");
+  });
+
+  it("flags lines whose supply lead time misses the customer's date", async () => {
+    const { lateRisk } = await import("@/lib/services/quotes");
+    expect(lateRisk("2026-12-10", 14, "2026-12-01")).toBe(true);
+    expect(lateRisk("2026-12-20", 14, "2026-12-01")).toBe(false);
+    expect(lateRisk(null, 14, "2026-12-01")).toBe(false);
+  });
+
+  it("minimum margin uses (price − cost) ÷ price with the 10% default", async () => {
+    const sales = ctx.actor("sales1");
+    const c = await cust("C-VN01");
+    const q = await createQuote(db, sales, { customerId: c.id });
+    // cost 41666.67: 46000 → 9.42% (below 10%), 47000 → 11.35% (ok)
+    let v = await saveLines(db, sales, q.id, [{ productId: ctx.seed.products["TP-CUT40"], description: "x", unit: "cái", qty: "1", unitPrice: "46000" }]);
+    expect(v.lines[0].marginOk).toBe(false);
+    v = await saveLines(db, sales, q.id, [{ productId: ctx.seed.products["TP-CUT40"], description: "x", unit: "cái", qty: "1", unitPrice: "47000" }]);
+    expect(v.lines[0].marginOk).toBe(true);
   });
 });

@@ -35,6 +35,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
                   <option value="domestic">内贸 Nội địa · VND · 越中双语</option>
                   <option value="export">外贸 Xuất khẩu · USD · English</option>
                   <option value="epe">EPE (DNCX) · USD · English</option>
+                  <option value="export_cn">出口中国 Xuất khẩu TQ · USD · 中文 + English · VAT 0%</option>
                 </select>
               </F>
               <F label="税号 MST"><input name="taxCode" className="input" defaultValue={e?.taxCode} /></F>

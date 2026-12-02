@@ -4,6 +4,8 @@ import {
   canApprove, canEditFx, canEditPricingRules, canManageUsers, canSeeAllQuotes, canSeePurchasePrices, canSeeSales, canEditPurchasePrices,
 } from "@/lib/perm";
 import { logoutAction } from "@/app/actions";
+import { aiProvider } from "@/lib/services/ai";
+import { APP_BUILT, versionLabel } from "@/lib/version";
 
 export const ROLE_LABEL: Record<string, string> = {
   sales: "业务员 / Kinh doanh",
@@ -30,8 +32,16 @@ export function Nav({ user }: { user: Actor }) {
   ];
   return (
     <header className="no-print sticky top-0 z-10 border-b border-slate-200 bg-white">
+      {aiProvider() === "gemini" && (
+        <div className="bg-amber-100 px-4 py-1 text-center text-xs text-amber-900">
+          测试模式：AI 使用免费版 Gemini，只用测试数据，请勿上传真实客户资料 / Chế độ thử nghiệm: chỉ dùng dữ liệu thử
+        </div>
+      )}
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-2">
-        <Link href="/" className="font-semibold text-sky-800 whitespace-nowrap">报价系统 · Báo giá</Link>
+        <Link href="/" className="font-semibold text-sky-800 whitespace-nowrap">
+          报价系统 · Báo giá
+          <span className="ml-2 align-middle text-[11px] font-normal text-slate-400" title={`构建日期 ${APP_BUILT}`}>{versionLabel()}</span>
+        </Link>
         <div className="flex items-center gap-2 text-xs text-slate-600">
           <span className="hidden sm:inline">{user.name} · {ROLE_LABEL[r]}</span>
           <form action={logoutAction}>

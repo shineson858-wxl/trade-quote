@@ -32,6 +32,8 @@ export const COLUMNS = [
   { key: "validFrom", header: "有效期起 / Hiệu lực từ", aliases: ["有效期起", "生效日期", "hieu luc tu", "tu ngay", "valid from"] },
   { key: "validTo", header: "有效期止 / Hiệu lực đến", aliases: ["有效期止", "有效期", "截止日期", "hieu luc den", "den ngay", "valid to", "valid until"] },
   { key: "sourceDoc", header: "来源单据 / Chứng từ", aliases: ["来源单据", "来源", "chung tu", "nguon", "source", "source doc", "so bao gia"] },
+  { key: "moq", header: "起订量 / MOQ", aliases: ["起订量", "最小起订量", "moq", "sl toi thieu", "so luong toi thieu"] },
+  { key: "leadTimeDays", header: "供货周期(天) / Thời gian cung ứng", aliases: ["供货周期", "交货期", "货期", "lead time", "thoi gian cung ung", "thoi gian giao"] },
 ] as const;
 
 type Key = (typeof COLUMNS)[number]["key"];
@@ -274,6 +276,8 @@ export async function commitImport(db: DB, userId: number, rows: ImportRow[], so
         validTo: v.validTo || null,
         sourceDoc: v.sourceDoc || "Excel import",
         sourceType,
+        moq: v.moq ? (parseNum(v.moq) ?? null) : null,
+        leadTimeDays: v.leadTimeDays && parseNum(v.leadTimeDays) ? Math.round(Number(parseNum(v.leadTimeDays))) : null,
         createdBy: userId,
       });
       stats.prices++;

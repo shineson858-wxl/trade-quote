@@ -23,7 +23,10 @@ import Decimal from "decimal.js";
 Decimal.set({ precision: 40, rounding: Decimal.ROUND_HALF_UP });
 
 export type Currency = "VND" | "USD" | "CNY";
-export type CustomerType = "domestic" | "export" | "epe";
+export type CustomerType = "domestic" | "export" | "epe" | "export_cn";
+export const CUSTOMER_TYPES: CustomerType[] = ["domestic", "export", "epe", "export_cn"];
+/** Only domestic sales carry Vietnamese output VAT and are quoted in VND. */
+export const isDomestic = (t: CustomerType) => t === "domestic";
 
 export type ImportProfile = {
   freightPct: string;

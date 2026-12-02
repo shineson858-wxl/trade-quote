@@ -15,7 +15,8 @@ import {
 } from "drizzle-orm/pg-core";
 
 export const roleEnum = pgEnum("role", ["sales", "buyer", "manager", "finance", "admin"]);
-export const customerTypeEnum = pgEnum("customer_type", ["domestic", "export", "epe"]);
+// export_cn = export to China (USD, VAT 0%, FCA Hữu Nghị by land or FOB Hải Phòng by sea, Chinese-English quote).
+export const customerTypeEnum = pgEnum("customer_type", ["domestic", "export", "epe", "export_cn"]);
 export const currencyEnum = pgEnum("currency", ["VND", "USD", "CNY"]);
 export const quoteStatusEnum = pgEnum("quote_status", [
   "draft",
@@ -110,6 +111,12 @@ export const purchasePrices = pgTable(
     // Purchase incoterm: EXW / FOB / CIF / DAP / DDP ... CIF and later skip freight/insurance.
     incoterm: text("incoterm").notNull().default("EXW"),
     moq: numeric("moq", { precision: 18, scale: 3 }),
+    // Quantity breaks: [{ minQty: "100", price: "40000" }, ...] in the same currency; the base price applies below the first break.
+    tierPrices: jsonb("tier_prices").$type<{ minQty: string; price: string }[]>(),
+    // Supply lead time in days from order to our warehouse.
+    leadTimeDays: integer("lead_time_days"),
+    // False when the source did not say whether the price includes VAT (VipoMall, web).
+    taxKnown: boolean("tax_known").notNull().default(true),
     validFrom: date("valid_from").notNull(),
     validTo: date("valid_to"),
     sourceDoc: text("source_doc").notNull().default(""),
@@ -169,6 +176,13 @@ export const importCostProfiles = pgTable("import_cost_profiles", {
   localDeliveryPct: numeric("local_delivery_pct", { precision: 6, scale: 3 }).notNull().default("0"),
   // Other import costs (bank fees, storage), percent of CIF.
   otherPct: numeric("other_pct", { precision: 6, scale: 3 }).notNull().default("0"),
+  // Where the figures come from (customs tariff page, logistics quote ...). AI-found profiles start as "draft"
+  // and are used for costing only after a manager verifies them.
+  sourceUrl: text("source_url").notNull().default(""),
+  sourceNote: text("source_note").notNull().default(""),
+  status: text("status").notNull().default("verified"),
+  verifiedBy: integer("verified_by").references(() => users.id),
+  verifiedAt: timestamp("verified_at", { withTimezone: true }),
 });
 
 export const exchangeRates = pgTable(
@@ -221,6 +235,8 @@ export const quotes = pgTable("quotes", {
   incotermPlace: text("incoterm_place").notNull().default(""),
   paymentTerms: text("payment_terms").notNull().default(""),
   deliveryTime: text("delivery_time").notNull().default(""),
+  // Delivery date the customer asked for; lines whose supply lead time cannot meet it are flagged.
+  requiredDate: date("required_date"),
   validUntil: date("valid_until").notNull(),
   status: quoteStatusEnum("status").notNull().default("draft"),
   // Exchange rates locked when the quote was priced: { USD: "25400", CNY: "3500", date, source }.
@@ -267,6 +283,11 @@ export const quoteLines = pgTable(
     costExpired: boolean("cost_expired").notNull().default(false),
     // Cost taken from an AI web reference price rather than a supplier document.
     costFromWeb: boolean("cost_from_web").notNull().default(false),
+    // Snapshot of the price used: its source type, VAT status, and lead time (for the manager and the late-delivery check).
+    costSourceType: text("cost_source_type"),
+    costTaxKnown: boolean("cost_tax_known").notNull().default(true),
+    costTaxIncluded: boolean("cost_tax_included"),
+    leadTimeDays: integer("lead_time_days"),
     noCost: boolean("no_cost").notNull().default(false),
     suggestedPrice: numeric("suggested_price", { precision: 18, scale: 4 }),
     minMarginPct: numeric("min_margin_pct", { precision: 6, scale: 2 }),

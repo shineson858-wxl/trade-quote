@@ -5,7 +5,8 @@ import { requireUser } from "@/lib/auth";
 import { canEditPricingRules } from "@/lib/perm";
 import { CUSTOMER_TYPE_LABEL } from "@/lib/labels";
 import { ActionForm, F } from "@/components/ActionForm";
-import { deleteProfileAction, deleteRuleAction, saveProfileAction, saveRuleAction } from "../../master-actions";
+import { aiImportCostsAction, deleteProfileAction, deleteRuleAction, saveProfileAction, saveRuleAction, verifyProfileAction } from "../../master-actions";
+import { aiEnabled } from "@/lib/services/ai";
 
 export default async function RulesPage() {
   const user = await requireUser((r) => canEditPricingRules(r) || r === "finance");
@@ -92,7 +93,23 @@ export default async function RulesPage() {
             <tbody>
               {profiles.map(({ p, cat }) => (
                 <tr key={p.id}>
-                  <td>{p.name}</td><td>{cat ?? "全部"}</td><td>{p.originCountry || "全部"}</td>
+                  <td>
+                    {p.status === "draft" && <span className="mr-1 rounded bg-amber-100 px-1 text-xs text-amber-800">待核实，暂不生效</span>}
+                    {p.name}
+                    {p.sourceUrl && (
+                      <details className="text-xs">
+                        <summary className="cursor-pointer text-sky-700">来源 Nguồn</summary>
+                        {p.sourceUrl.split("\n").map((u) => <div key={u}><a className="break-all underline" href={u} target="_blank" rel="noreferrer noopener">{u}</a></div>)}
+                        <div className="whitespace-pre-wrap text-slate-600">{p.sourceNote}</div>
+                      </details>
+                    )}
+                    {p.status === "draft" && canEdit && (
+                      <ActionForm action={verifyProfileAction} submit="已核对来源，生效 / Xác nhận" okText="">
+                        <input type="hidden" name="id" value={p.id} />
+                      </ActionForm>
+                    )}
+                  </td>
+                  <td>{cat ?? "全部"}</td><td>{p.originCountry || "全部"}</td>
                   <td>{pct(p.freightPct)}</td><td>{pct(p.insurancePct)}</td><td>{pct(p.dutyPct)}</td><td>{pct(p.importVatPct)}</td>
                   <td>{p.importVatInCost ? "是" : "否"}</td><td>{pct(p.clearancePct)}</td><td>{pct(p.localDeliveryPct)}</td><td>{pct(p.otherPct)}</td>
                   {canEdit && (
@@ -107,6 +124,25 @@ export default async function RulesPage() {
             </tbody>
           </table>
         </div>
+        {canEdit && aiEnabled() && (
+          <div className="card space-y-2">
+            <h3 className="font-medium">AI 查询进口费用标准 / AI tra cứu chi phí nhập khẩu</h3>
+            <p className="text-xs text-slate-500">AI 从海关和专业网站查关税、进口增值税、运费等，结果带来源链接，保存为“待核实”草稿；负责人核对来源后点“生效”才会用于成本计算。只发送类别 / HS 编码 / 原产国，不发送任何价格。</p>
+            <ActionForm action={aiImportCostsAction} submit="AI 查询 / Tra cứu" okText="已保存为待核实草稿，请核对来源后生效">
+              <div className="grid gap-2 sm:grid-cols-4">
+                <F label="类别">
+                  <select name="categoryId" className="input">
+                    <option value="">全部</option>
+                    {cats.map((c) => <option key={c.id} value={c.id}>{c.nameZh}</option>)}
+                  </select>
+                </F>
+                <F label="原产国"><input name="originCountry" className="input" defaultValue="CN" /></F>
+                <F label="HS 编码（可选）"><input name="hsCode" className="input" /></F>
+                <F label="货物说明（可选）"><input name="description" className="input" placeholder="PLC, máy tính công nghiệp…" /></F>
+              </div>
+            </ActionForm>
+          </div>
+        )}
         {canEdit && (
           <div className="card">
             <ActionForm action={saveProfileAction}>

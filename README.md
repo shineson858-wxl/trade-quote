@@ -86,6 +86,11 @@ npm start
 
 AI 调用失败、超时或拒绝时：询价预填退回本地规则拆行；其他两项提示失败，可手工录入。没有配置 `ANTHROPIC_API_KEY` 时，AI 按钮不可用或退回本地规则。
 
+## 部署与版本
+
+- 北宁办公室部署（域名、HTTPS、每日异地备份）：`docs/DEPLOY.md`
+- 更新记录：`docs/CHANGELOG.md`；当前版本号显示在页面左上角和登录页。
+
 ## 测试
 
 ```powershell

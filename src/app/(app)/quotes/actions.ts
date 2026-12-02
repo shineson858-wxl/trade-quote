@@ -76,7 +76,7 @@ export async function productDefaultsAction(quoteId: number, productId: number) 
   });
 }
 
-export type HeaderInput = { incoterm: string; incotermPlace: string; paymentTerms: string; deliveryTime: string; notes: string; validUntil: string };
+export type HeaderInput = { incoterm: string; incotermPlace: string; paymentTerms: string; deliveryTime: string; notes: string; validUntil: string; requiredDate: string | null };
 
 export async function saveQuoteAction(quoteId: number, lines: LineInput[], header: HeaderInput) {
   const user = await requireUser();

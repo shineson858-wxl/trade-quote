@@ -28,6 +28,11 @@ type Line = {
   suggestedPrice?: string | null;
   costExpired?: boolean;
   costFromWeb?: boolean;
+  costSourceType?: string | null;
+  costTaxKnown?: boolean;
+  costTaxIncluded?: boolean | null;
+  leadTimeDays?: number | null;
+  lateRisk?: boolean;
   noCost?: boolean;
   marginOk?: boolean | null;
   unitCost?: string | null;
@@ -45,7 +50,7 @@ type View = {
     revision: number;
     status: string;
     currency: Currency;
-    customerType: "domestic" | "export" | "epe";
+    customerType: "domestic" | "export" | "epe" | "export_cn";
     language: string;
     incoterm: string;
     incotermPlace: string;
@@ -53,6 +58,7 @@ type View = {
     deliveryTime: string;
     notes: string;
     validUntil: string;
+    requiredDate: string | null;
     submitReason: string;
     approvalNote: string;
     fxSnapshot: { date: string; source: string; rates: Record<string, string> };
@@ -90,12 +96,13 @@ export function QuoteEditor({ view, products, canEdit, canApprove, aiEnabled }: 
     deliveryTime: q.deliveryTime,
     notes: q.notes,
     validUntil: q.validUntil,
+    requiredDate: q.requiredDate ?? "",
   });
   const [reason, setReason] = useState(q.submitReason);
   const [note, setNote] = useState("");
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string; details?: string[] } | null>(null);
   const [pending, start] = useTransition();
-  const dirty = lines.some((l) => l.dirty) || JSON.stringify(header) !== JSON.stringify({ incoterm: q.incoterm, incotermPlace: q.incotermPlace, paymentTerms: q.paymentTerms, deliveryTime: q.deliveryTime, notes: q.notes, validUntil: q.validUntil });
+  const dirty = lines.some((l) => l.dirty) || JSON.stringify(header) !== JSON.stringify({ incoterm: q.incoterm, incotermPlace: q.incotermPlace, paymentTerms: q.paymentTerms, deliveryTime: q.deliveryTime, notes: q.notes, validUntil: q.validUntil, requiredDate: q.requiredDate ?? "" });
   const cur = q.currency;
   const domestic = q.customerType === "domestic";
   const totals = useMemo(
@@ -181,7 +188,7 @@ export function QuoteEditor({ view, products, canEdit, canApprove, aiEnabled }: 
             <span className={`rounded px-1.5 py-0.5 align-middle text-xs ${STATUS_COLOR[q.status]}`}>{STATUS_LABEL[q.status]}</span>
           </h1>
           <p className="text-sm text-slate-600">
-            {view.customer.name} · {CUSTOMER_TYPE_LABEL[q.customerType]} · {cur} · {q.language === "en" ? "English" : "Tiếng Việt + 中文"} · {view.salesName}
+            {view.customer.name} · {CUSTOMER_TYPE_LABEL[q.customerType]} · {cur} · {q.language === "en" ? "English" : q.language === "zh-en" ? "中文 + English" : "Tiếng Việt + 中文"} · {view.salesName}
           </p>
           <p className="text-xs text-slate-500">
             锁定汇率 Tỷ giá khóa {q.fxSnapshot.date}：
@@ -252,7 +259,8 @@ export function QuoteEditor({ view, products, canEdit, canApprove, aiEnabled }: 
                       {l.brandName ? <span className="rounded bg-slate-100 px-1">品牌 {l.brandName}</span> : <span className="rounded bg-amber-100 px-1 text-amber-800">未匹配商品 / Chưa chọn hàng</span>}
                       {l.productId && l.noCost && <span className="rounded bg-amber-100 px-1 text-amber-800">无成本参考 / Chưa có giá vốn</span>}
                       {l.costExpired && <span className="rounded bg-amber-100 px-1 text-amber-800">成本已过期 / Giá vốn hết hạn</span>}
-                      {l.costFromWeb && <span className="rounded bg-orange-100 px-1 text-orange-800">AI 网络参考价，未经供应商确认 / Giá tham khảo từ web</span>}
+                      {l.costFromWeb && <span className="rounded bg-orange-100 px-1 text-orange-800">成本为参考价（{l.costSourceType === "vipomall" ? "VipoMall" : "AI 网络"}），未经供应商正式报价 / Giá tham khảo</span>}
+                      {l.lateRisk && <span className="rounded bg-red-100 px-1 text-red-700">交期来不及：供货需 {l.leadTimeDays} 天 / Không kịp giao</span>}
                       {l.suggestedPrice && <span className="rounded bg-sky-50 px-1 text-sky-800">建议价 Giá đề xuất {formatMoney(l.suggestedPrice, cur)}</span>}
                       {editable && aiEnabled && l.productId && (
                         <WebPricePanel productId={l.productId} onConfirmed={() => refreshLine(i, l.productId!)} compact />
@@ -311,6 +319,10 @@ export function QuoteEditor({ view, products, canEdit, canApprove, aiEnabled }: 
                       {l.unitCost ? (
                         <details>
                           <summary className="cursor-pointer">{formatMoney(l.unitCost, cur)}</summary>
+                          <div className="text-xs text-slate-500">
+                            {l.costSourceType === "vipomall" ? "VipoMall 参考价" : l.costSourceType === "web" ? "AI 网络参考价" : "供应商报价"} ·{" "}
+                            {l.costTaxKnown === false ? <span className="text-amber-700">含税未知</span> : l.costTaxIncluded ? "含税" : "不含税"}
+                          </div>
                           <table className="mt-1 text-xs">
                             <tbody>
                               {Object.entries(l.costBreakdown ?? {}).map(([k, v]) => (
@@ -376,6 +388,9 @@ export function QuoteEditor({ view, products, canEdit, canApprove, aiEnabled }: 
         </Field>
         <Field label="交期 Thời gian giao hàng">
           <input className="input" disabled={!editable} value={header.deliveryTime} onChange={(e) => setHeader({ ...header, deliveryTime: e.target.value })} />
+        </Field>
+        <Field label="客户要求交期 Ngày khách cần hàng">
+          <input type="date" className="input" disabled={!editable} value={header.requiredDate} onChange={(e) => setHeader({ ...header, requiredDate: e.target.value })} />
         </Field>
         <Field label="有效期至 Hiệu lực đến">
           <input type="date" className="input" disabled={!editable} value={header.validUntil} onChange={(e) => setHeader({ ...header, validUntil: e.target.value })} />

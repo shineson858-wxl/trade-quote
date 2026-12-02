@@ -20,5 +20,6 @@ export const CUSTOMER_TYPE_LABEL: Record<string, string> = {
   domestic: "内贸 Nội địa",
   export: "外贸 Xuất khẩu",
   epe: "EPE (DNCX)",
+  export_cn: "出口中国 Xuất khẩu TQ",
 };
 export const EXPORTABLE = ["finalized", "won", "lost"];

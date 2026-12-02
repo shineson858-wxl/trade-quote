@@ -9,6 +9,32 @@ export function company() {
 }
 
 export function docLabels(language: string) {
+  if (language === "zh-en") {
+    return {
+      title: "报价单 / QUOTATION",
+      no: "单号 / No.",
+      date: "日期 / Date",
+      validUntil: "有效期至 / Valid until",
+      to: "客户 / To",
+      sales: "业务员 / Sales",
+      item: "序号 / No.",
+      description: "品名 / Description",
+      spec: "规格型号 / Model, specification",
+      brand: "品牌 / Brand",
+      unit: "单位 / Unit",
+      qty: "数量 / Qty",
+      price: "单价 / Unit price",
+      amount: "金额 / Amount",
+      vat: "增值税 / VAT",
+      subtotal: "合计 / Subtotal",
+      total: "总计 / Total",
+      incoterm: "贸易术语 / Trade terms",
+      payment: "付款条件 / Payment terms",
+      delivery: "交期 / Delivery",
+      notes: "备注 / Notes",
+      draft: "草稿 - 无效 / DRAFT - NOT VALID",
+    };
+  }
   if (language === "en") {
     return {
       title: "QUOTATION",

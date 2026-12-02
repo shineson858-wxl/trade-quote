@@ -41,7 +41,8 @@ export const Extraction = z.object({
       unit: z.string().nullable().describe("Unit as written (cái, bộ, m, pcs, 个, 台 ...), or null"),
     }),
   ),
-  deliveryTime: z.string().nullable().describe("Requested delivery date or lead time, or null"),
+  deliveryTime: z.string().nullable().describe("Requested delivery date or lead time as written, or null"),
+  requiredDate: z.string().nullable().describe("Latest delivery date the customer requires, as YYYY-MM-DD (resolve relative dates such as '2 weeks' from today's date given in the request), or null"),
   deliveryPlace: z.string().nullable().describe("Delivery address / port / factory, or null"),
   incoterm: z.string().nullable().describe("Incoterm if stated (EXW, FOB, CIF, DAP, DDP ...), else null"),
   paymentTerms: z.string().nullable().describe("Payment terms requested by the customer, or null"),
@@ -80,7 +81,7 @@ export function inquiryBlocks(text: string, files: InquiryFile[]): Block[] {
     else blocks.push({ type: "text", text: `File ${f.name}:\n${f.text}` });
   }
   if (text.trim()) blocks.push({ type: "text", text: `Pasted inquiry:\n${text.slice(0, 30000)}` });
-  blocks.push({ type: "text", text: "Extract the quote request." });
+  blocks.push({ type: "text", text: `Today is ${new Date().toISOString().slice(0, 10)}. Extract the quote request.` });
   return blocks;
 }
 

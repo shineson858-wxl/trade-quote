@@ -59,11 +59,26 @@ export async function findRule(db: DB, categoryId: number | null, customerType: 
         categoryId == null ? isNull(pricingRules.categoryId) : or(eq(pricingRules.categoryId, categoryId), isNull(pricingRules.categoryId)),
       ),
     );
-  return rows.find((r) => r.categoryId === categoryId) ?? rows.find((r) => r.categoryId == null) ?? null;
+  const hit = rows.find((r) => r.categoryId === categoryId) ?? rows.find((r) => r.categoryId == null) ?? null;
+  // Export to China uses the general export rule until it has its own.
+  if (!hit && customerType === "export_cn") return findRule(db, categoryId, "export");
+  return hit;
+}
+
+/** Reference prices (VipoMall, AI web search) rank below supplier documents and are shown as such to the manager. */
+export const REFERENCE_SOURCES = new Set(["web", "vipomall"]);
+
+/** Price for a quantity: the highest quantity break not above qty, else the base price. */
+export function priceForQty(base: string, tiers: { minQty: string; price: string }[] | null | undefined, qty?: string | null) {
+  if (!tiers?.length || !qty) return base;
+  const q = new Decimal(qty || 0);
+  const hit = [...tiers].filter((t) => q.gte(t.minQty)).sort((a, b) => new Decimal(b.minQty).cmp(a.minQty))[0];
+  return hit ? hit.price : base;
 }
 
 export async function findImportProfile(db: DB, categoryId: number | null, origin: string): Promise<ImportProfile | null> {
-  const rows = await db.select().from(importCostProfiles);
+  // AI-found standards stay drafts until a manager verifies them; only verified profiles affect cost.
+  const rows = (await db.select().from(importCostProfiles)).filter((r) => r.status === "verified");
   const o = origin.toUpperCase();
   const score = (r: (typeof rows)[number]) => {
     const catOk = r.categoryId == null || r.categoryId === categoryId;
@@ -90,6 +105,10 @@ export type ProductCosting = {
   imported: boolean;
   costExpired: boolean;
   costFromWeb: boolean;
+  costSourceType: string | null;
+  costTaxKnown: boolean;
+  costTaxIncluded: boolean | null;
+  leadTimeDays: number | null;
   noCost: boolean;
   fxMissing: Currency | null;
   suggestedPrice: string | null;
@@ -101,6 +120,7 @@ export type ProductCosting = {
 /** Product name as printed on the quote: "Tiếng Việt / 中文" for domestic, English for export. */
 export function lineDescription(p: { nameZh: string; nameVi: string; nameEn: string }, language: string) {
   if (language === "en") return p.nameEn || p.nameZh || p.nameVi;
+  if (language === "zh-en") return p.nameEn && p.nameZh ? `${p.nameZh} / ${p.nameEn}` : p.nameZh || p.nameEn || p.nameVi;
   return p.nameVi && p.nameZh ? `${p.nameVi} / ${p.nameZh}` : p.nameVi || p.nameZh;
 }
 
@@ -120,6 +140,8 @@ export async function costProduct(
     language: string;
     fx: FxRates;
     onDate?: string;
+    /** Quoted quantity: selects the purchase quantity break. */
+    qty?: string | null;
   },
 ): Promise<ProductCosting> {
   const onDate = args.onDate ?? today();
@@ -146,7 +168,19 @@ export async function costProduct(
   const rule = await findRule(db, prod.categoryId, args.customerType);
   let fxMissing: Currency | null = null;
 
-  type Cand = { id: number; supplierName: string; cost: string; breakdown: Record<string, string>; imported: boolean; expired: boolean; web: boolean };
+  type Cand = {
+    id: number;
+    supplierName: string;
+    cost: string;
+    breakdown: Record<string, string>;
+    imported: boolean;
+    expired: boolean;
+    web: boolean;
+    sourceType: string;
+    taxKnown: boolean;
+    taxIncluded: boolean;
+    leadTimeDays: number | null;
+  };
   const cands: Cand[] = [];
   for (const row of prices) {
     const imported = isImported(row.supplierCountry);
@@ -154,7 +188,7 @@ export async function costProduct(
     try {
       const r = landedCost({
         purchase: {
-          price: row.pp.price,
+          price: priceForQty(row.pp.price, row.pp.tierPrices, args.qty),
           currency: row.pp.currency,
           taxIncluded: row.pp.taxIncluded,
           incoterm: row.pp.incoterm,
@@ -173,7 +207,11 @@ export async function costProduct(
         breakdown: r.breakdown,
         imported: r.imported,
         expired: row.pp.validTo != null && row.pp.validTo < onDate,
-        web: row.pp.sourceType === "web",
+        web: REFERENCE_SOURCES.has(row.pp.sourceType),
+        sourceType: row.pp.sourceType,
+        taxKnown: row.pp.taxKnown,
+        taxIncluded: row.pp.taxIncluded,
+        leadTimeDays: row.pp.leadTimeDays,
       });
     } catch (e) {
       if (e instanceof FxMissingError) fxMissing = e.currency;
@@ -208,6 +246,10 @@ export async function costProduct(
     imported: best?.imported ?? false,
     costExpired: best?.expired ?? false,
     costFromWeb: best?.web ?? false,
+    costSourceType: best?.sourceType ?? null,
+    costTaxKnown: best?.taxKnown ?? true,
+    costTaxIncluded: best ? best.taxIncluded : null,
+    leadTimeDays: best?.leadTimeDays ?? null,
     noCost: !best,
     fxMissing,
     suggestedPrice: best && rule ? suggestedPrice(best.cost, rule.markupPct, args.currency) : null,

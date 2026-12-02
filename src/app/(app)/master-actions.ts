@@ -29,3 +29,20 @@ export const deleteProfileAction = async (p: unknown, f: FormData) =>
   formAction((db, u, x) => m.deleteImportProfile(db, u, Number(x.id)), "/settings/rules")(p, f);
 export const closeTaskAction = async (p: unknown, f: FormData) =>
   formAction((db, u, x) => m.closeTask(db, u, Number(x.id)), "/tasks")(p, f);
+
+export const aiImportCostsAction = async (p: unknown, f: FormData) =>
+  formAction(async (db, u, x) => {
+    const { lookupImportCosts } = await import("@/lib/services/importCostAi");
+    return lookupImportCosts(db, u, {
+      categoryId: x.categoryId ? Number(x.categoryId) : null,
+      originCountry: String(x.originCountry ?? "CN"),
+      hsCode: String(x.hsCode ?? ""),
+      description: String(x.description ?? ""),
+    });
+  }, "/settings/rules")(p, f);
+
+export const verifyProfileAction = async (p: unknown, f: FormData) =>
+  formAction(async (db, u, x) => {
+    const { verifyImportProfile } = await import("@/lib/services/importCostAi");
+    return verifyImportProfile(db, u, Number(x.id));
+  }, "/settings/rules")(p, f);

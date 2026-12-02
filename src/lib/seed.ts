@@ -97,11 +97,12 @@ export async function seedDemo(db: DB, opts: { today?: string } = {}) {
     // SIE-S7-1200 intentionally has no purchase price: shows "no cost reference".
   ]);
 
+  // Company defaults (2026-12-02): markup 15%, minimum gross margin 10% of the selling price.
   await db.insert(pricingRules).values([
-    { categoryId: null, customerType: "domestic", markupPct: "25", minMarginPct: "12" },
-    { categoryId: null, customerType: "export", markupPct: "20", minMarginPct: "10" },
-    { categoryId: null, customerType: "epe", markupPct: "22", minMarginPct: "10" },
-    { categoryId: cat.PIPE, customerType: "domestic", markupPct: "30", minMarginPct: "15" },
+    { categoryId: null, customerType: "domestic", markupPct: "15", minMarginPct: "10" },
+    { categoryId: null, customerType: "export", markupPct: "15", minMarginPct: "10" },
+    { categoryId: null, customerType: "epe", markupPct: "15", minMarginPct: "10" },
+    { categoryId: null, customerType: "export_cn", markupPct: "15", minMarginPct: "10" },
   ]);
 
   await db.insert(importCostProfiles).values([

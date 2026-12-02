@@ -28,6 +28,7 @@ import {
   type Role,
 } from "@/lib/perm";
 import type { Actor } from "./quotes";
+import { CUSTOMER_TYPES, type CustomerType } from "@/lib/pricing";
 
 const invalid = (msg: string) => new AppError("invalid", msg);
 const s = (v: unknown) => (v == null ? "" : String(v).trim());
@@ -47,6 +48,17 @@ function dec(v: unknown, field: string, opts: { min?: number; allowEmpty?: boole
   return d.toString();
 }
 const isDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
+
+/** "100:40000; 500:38000" → quantity breaks, sorted by quantity. */
+export function parseTiers(text: string): { minQty: string; price: string }[] | null {
+  if (!text.trim()) return null;
+  const tiers = text.split(/[;；\n]+/).map((t) => t.trim()).filter(Boolean).map((t) => {
+    const m = t.match(/^([\d.,]+)\s*[:：=]\s*([\d.,]+)$/);
+    if (!m) throw invalid(`阶梯价格式应为 数量:单价，例如 100:40000（${t}）`);
+    return { minQty: dec(m[1], "阶梯数量", { min: 0 })!, price: dec(m[2], "阶梯单价", { min: 0.0001 })! };
+  });
+  return tiers.sort((a, b) => Number(a.minQty) - Number(b.minQty));
+}
 
 async function log(db: DB, actor: Actor, action: string, entity: string, entityId: number | null, detail?: unknown) {
   await db.insert(auditLog).values({ userId: actor.id, action, entity, entityId, detail: detail ?? null });
@@ -127,6 +139,9 @@ export async function savePurchasePrice(db: DB, actor: Actor, f: Record<string, 
       validTo,
       sourceDoc: s(f.sourceDoc),
       note: s(f.note),
+      moq: dec(f.moq, "起订量 MOQ", { min: 0, allowEmpty: true }),
+      leadTimeDays: s(f.leadTimeDays) ? Number(dec(f.leadTimeDays, "供货周期", { min: 0 })) : null,
+      tierPrices: parseTiers(s(f.tierPrices)),
       createdBy: actor.id,
     })
     .returning({ id: purchasePrices.id });
@@ -139,12 +154,12 @@ export async function savePurchasePrice(db: DB, actor: Actor, f: Record<string, 
 export async function saveCustomer(db: DB, actor: Actor, f: Record<string, unknown>) {
   if (!canSeeSales(actor.role) || actor.role === "finance") throw forbidden();
   const type = s(f.type);
-  if (!["domestic", "export", "epe"].includes(type)) throw invalid("客户类型无效");
+  if (!CUSTOMER_TYPES.includes(type as CustomerType)) throw invalid("客户类型无效");
   if (!s(f.code) || !s(f.name)) throw invalid("客户编码和名称必填 / Mã và tên khách hàng bắt buộc");
   const values = {
     code: s(f.code),
     name: s(f.name),
-    type: type as "domestic" | "export" | "epe",
+    type: type as CustomerType,
     taxCode: s(f.taxCode),
     address: s(f.address),
     contact: s(f.contact),
@@ -165,8 +180,8 @@ export async function saveCustomer(db: DB, actor: Actor, f: Record<string, unkno
 export async function saveRule(db: DB, actor: Actor, f: Record<string, unknown>) {
   if (!canEditPricingRules(actor.role)) throw forbidden();
   const categoryId = f.categoryId ? Number(f.categoryId) : null;
-  const customerType = s(f.customerType) as "domestic" | "export" | "epe";
-  if (!["domestic", "export", "epe"].includes(customerType)) throw invalid("客户类型无效");
+  const customerType = s(f.customerType) as CustomerType;
+  if (!CUSTOMER_TYPES.includes(customerType)) throw invalid("客户类型无效");
   const markupPct = dec(f.markupPct, "加价率", { min: 0 })!;
   const minMarginPct = dec(f.minMarginPct, "最低毛利率", { min: 0 })!;
   // A markup gives margin = markup / (1 + markup); a minimum margin above that would flag every suggested price.
