@@ -17,15 +17,22 @@ export const vipomallEnabled = () => !!activeSearch();
 
 /**
  * Search one product and return offers for the exact variant (not the cheapest-variant list price).
- * Must map: shop name → supplier, "CN" → supplierCountry, brand, model, variant price + currency, product URL.
- * Set to a real implementation once the API documentation arrives.
+ * Must map: shop name → supplier, source country, brand, model, variant price + currency, product URL.
+ * Set to the partner API implementation once its documentation arrives.
  */
 let callSearch: ((q: VipoQuery) => Promise<Offer[]>) | null = null;
 
+const PART_NUMBER = /\b(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])[A-Z0-9]+(?:-[A-Z0-9]+)+\b/i;
+
+/** The model field if present; otherwise a part-number-looking token (letters and digits joined by dashes). */
+export function modelOf(query: string): string | null {
+  return query.match(/^Model(?: \/ part number)?:\s*(.+)$/im)?.[1]?.trim() ?? query.match(PART_NUMBER)?.[0] ?? null;
+}
+
 const browseSearch = async (q: VipoQuery) => {
   const { browseVipomall } = await import("./vipomallBrowse");
-  const model = q.query.match(/^Model(?: \/ part number)?:\s*(.+)$/im)?.[1]?.trim() ?? null;
-  return browseVipomall(q, model);
+  const model = modelOf(q.query);
+  return browseVipomall(model ? { ...q, query: `${q.query}\nModel: ${model}` } : q, model);
 };
 
 function activeSearch() {
@@ -34,7 +41,7 @@ function activeSearch() {
   return null;
 }
 
-/** Test hook / future implementation registration. */
+/** Test hook / partner API registration. */
 export function setVipomallSearch(fn: ((q: VipoQuery) => Promise<Offer[]>) | null) {
   callSearch = fn;
 }
@@ -44,7 +51,7 @@ export async function searchVipomall(items: VipoQuery[]): Promise<{ results: Vip
   const search = activeSearch();
   if (!search) return { results, error: null };
   let error: string | null = null;
-  // Sequential and capped: be a polite API client.
+  // Sequential and capped: one page at a time, like a person.
   for (const it of items.slice(0, 15)) {
     try {
       results.set(it.line, await search(it));

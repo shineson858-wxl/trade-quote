@@ -234,7 +234,9 @@ export async function saveWebPrice(
   // Re-check on the server; the URL check was done at search time, so only shape checks here.
   const [checked] = checkOffers([input.offer], brand, [input.offer.url ?? ""]);
   if (!checked.ok) throw new AppError("invalid", `该报价不可用：${checked.problems.join("；")}`);
-  const supplierId = await ensureSupplier(db, checked.supplier!, checked.supplierCountry || "VN");
+  // VipoMall shops are bought through VipoMall: keep them apart from direct suppliers of the same name.
+  const supplierName = checked.source === "vipomall" ? `${checked.supplier} (VipoMall)` : checked.supplier!;
+  const supplierId = await ensureSupplier(db, supplierName, checked.supplierCountry || "VN");
   const today = new Date().toISOString().slice(0, 10);
   const to = new Date(Date.now() + WEB_PRICE_VALID_DAYS * 86400_000).toISOString().slice(0, 10);
   const [row] = await db

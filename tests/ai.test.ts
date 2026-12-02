@@ -318,6 +318,9 @@ describe("VipoMall browse parsing", () => {
     expect(d.variants).toEqual([{ name: "6ES7212-1AG50-0XB0", price: "4826399" }, { name: "6ES7214-1AH50-0XB0", price: "7705995" }]);
     expect(pickVariant(d.variants, "6ES7214 1AH50")?.price).toBe("7705995");
     expect(pickVariant(d.variants, "6ES7215")).toBeNull();
+    const { modelOf } = await import("@/lib/services/vipomall");
+    expect(modelOf("Brand: Siemens\nProduct: PLC Siemens 6ES7212-1AG50-0XB0\nUnit: bộ")).toBe("6ES7212-1AG50-0XB0");
+    expect(modelOf("Brand: Wafer\nProduct: Van bướm\nSpecification: DN100")).toBeNull();
     expect(keywordFor({ line: 1, brand: "Siemens", query: "Brand: Siemens\nModel / part number: 6ES7214-1AG40\nName (ZH): PLC" })).toBe("Siemens 6ES7214-1AG40");
   });
 });

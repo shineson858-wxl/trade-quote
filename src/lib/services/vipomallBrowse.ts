@@ -14,14 +14,21 @@ const BASE = "https://vipomall.vn";
 const MAX_DETAILS = 3;
 const PAUSE_MS = 1500;
 
-type Card = { title: string; listPrice: string; url: string | null };
+type Card = { title: string; listPrice: string; url: string | null; flag: string };
 type Detail = { title: string; seller: string; shop: string; variants: { name: string; price: string }[]; chinese: boolean };
 
 export function keywordFor(q: VipoQuery) {
   const get = (k: string) => q.query.match(new RegExp(`^${k}:\\s*(.+)$`, "mi"))?.[1]?.trim() ?? "";
   const model = get("Model(?: / part number)?");
+  if (model) return [q.brand, model].join(" ").slice(0, 80);
   const name = get("Name \\(ZH\\)") || get("Product") || get("Name \\(EN\\)") || get("Name \\(VI\\)");
   return [q.brand, model || name].filter(Boolean).join(" ").slice(0, 80);
+}
+
+/** VipoMall flag file prefix → ISO country. Unknown flags default to CN (most VipoMall goods come from Taobao/1688). */
+export function countryOf(flag: string): string | null {
+  const map: Record<string, string> = { zh: "CN", cn: "CN", ko: "KR", kr: "KR", ja: "JP", jp: "JP", vi: "VN", vn: "VN" };
+  return flag ? (map[flag] ?? null) : null;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -92,15 +99,17 @@ export async function browseVipomall(q: VipoQuery, model: string | null): Promis
 
     const cards: Card[] = await page.evaluate(async () => {
       const w = window as unknown as { __opened: string[] };
-      const out: { title: string; listPrice: string; url: string | null }[] = [];
+      const out: { title: string; listPrice: string; url: string | null; flag: string }[] = [];
       const anchors = [...document.querySelectorAll("a")].filter((a) => a.querySelector("span[title]") && /đ/.test(a.textContent || ""));
       for (const a of anchors.slice(0, 12)) {
         const title = a.querySelector("span[title]")?.getAttribute("title") ?? "";
+        // Each card shows the source country's flag (zhFlag, koFlag, jaFlag, viFlag ...).
+        const flag = a.querySelector('img[src*="Flag"]')?.getAttribute("src")?.match(/([a-z]{2})Flag/i)?.[1]?.toLowerCase() ?? "";
         const listPrice = [...a.querySelectorAll("span")].map((s) => s.textContent || "").find((t) => /đ\s*$/.test(t)) ?? "";
         const before = w.__opened.length;
         a.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
         await new Promise((r) => setTimeout(r, 150));
-        out.push({ title, listPrice, url: w.__opened.length > before ? w.__opened[w.__opened.length - 1] : null });
+        out.push({ title, listPrice, flag, url: w.__opened.length > before ? w.__opened[w.__opened.length - 1] : null });
       }
       return out;
     });
@@ -126,7 +135,7 @@ export async function browseVipomall(q: VipoQuery, model: string | null): Promis
       if (!v) continue;
       offers.push({
         supplier: d.shop || d.seller || null,
-        supplierCountry: chinese ? "CN" : "VN",
+        supplierCountry: countryOf(c.flag) ?? "CN",
         brand: q.brand,
         model: v.name,
         productTitle: d.title,
