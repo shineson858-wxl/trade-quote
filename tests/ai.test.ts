@@ -398,3 +398,38 @@ describe("PRD V1.4 AI pieces", () => {
     expect((await findImportProfile(ctx.db, ctx.seed.categories.IPC, "TW"))?.freightPct).toBe("2.000");
   });
 });
+
+describe("fast draft, prices afterwards", () => {
+  it("VipoMall-only and AI-only lookups per line; adopted offer keeps its own lookup time", async () => {
+    const { lookupLinePrices, createQuoteFromDraft } = await import("@/lib/services/autofill");
+    const { setVipomallSearch } = await import("@/lib/services/vipomall");
+    const keep = { g: process.env.GEMINI_API_KEY, a: process.env.ANTHROPIC_API_KEY };
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.ANTHROPIC_API_KEY;
+    setVipomallSearch(async () => [{ supplier: "Sino", supplierCountry: "CN", brand: "Siemens", model: "6ES7214-1AG40", productTitle: "S7-1200", price: "5000000", currency: "VND", priceIncludesVat: null, terms: null, url: "https://vipomall.vn/san-pham/x", pageTitle: "S7-1200" }]);
+    try {
+      const pid = ctx.seed.products["SIE-S7-1200"];
+      const v = await lookupLinePrices(ctx.db, [{ line: 1, productId: pid, item: "PLC", brand: "Siemens", model: null, spec: null, unit: "cái" }], { skipAi: true });
+      const w = v.lines.get(1)!;
+      expect(w.chosen).toBe(0);
+      expect(w.searchedAt).toBe(v.searchedAt);
+      const none = await lookupLinePrices(ctx.db, [{ line: 2, productId: null, item: "van", brand: "Wafer", model: null, spec: null, unit: "cái" }], { skipVipomall: true });
+      expect(none.lines.get(2)?.reason).toContain("未配置 AI 密钥");
+      const [c] = await ctx.db.select().from(customers).where(eq(customers.code, "C-VN01"));
+      const id = await createQuoteFromDraft(ctx.db, ctx.actor("sales1"), {
+        customerId: c.id,
+        inquiryText: "x",
+        webSearchedAt: "1999-01-01T00:00:00.000Z", // a different draft-level time must not break the signature
+        lines: [{ productId: pid, item: "PLC", qty: "1", unit: "cái", webOffer: w.offers[0], webSearchedAt: w.searchedAt }],
+      });
+      const q = await getQuote(ctx.db, ctx.actor("manager"), id);
+      const ln = q.lines[0] as { costSourceType?: string | null; costTaxKnown?: boolean };
+      expect(ln.costSourceType).toBe("vipomall");
+      expect(ln.costTaxKnown).toBe(false);
+    } finally {
+      setVipomallSearch(null);
+      if (keep.g != null) process.env.GEMINI_API_KEY = keep.g;
+      if (keep.a != null) process.env.ANTHROPIC_API_KEY = keep.a;
+    }
+  });
+});

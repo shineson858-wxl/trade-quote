@@ -9,7 +9,7 @@ import { canQuote } from "@/lib/perm";
 import { AppError, forbidden } from "@/lib/errors";
 import { costProduct } from "@/lib/services/costing";
 import { aiEnabled } from "@/lib/services/ai";
-import { buildDraft, createQuoteFromDraft, type DraftConfirm } from "@/lib/services/autofill";
+import { buildDraft, createQuoteFromDraft, lookupLinePrices, type DraftConfirm, type LookupLine } from "@/lib/services/autofill";
 import { readInquiryFiles } from "@/lib/services/inquiryFiles";
 import {
   decideQuote,
@@ -34,7 +34,8 @@ export async function draftFromInquiryAction(form: FormData) {
     // One click does the whole job: recognise the lines, then look up traceable web prices for them.
     const db = await getDb();
     const t0 = Date.now();
-    const draft = await buildDraft(db, { text, files }, undefined, { web: aiEnabled() && form.get("web") !== "0" });
+    // The draft comes back first (target ≤ 15 s); prices are looked up afterwards by lookupPricesAction.
+    const draft = await buildDraft(db, { text, files });
     // Timed for the "draft in ≤ 15 s" target in the monthly report.
     await db.insert(auditLog).values({
       userId: user.id,
@@ -129,4 +130,22 @@ export async function reviseAction(quoteId: number) {
   const r = await act(async () => (await reviseQuote(await getDb(), user, quoteId)).id);
   if (r.ok) redirect(`/quotes/${r.data}`);
   return r;
+}
+
+/** Second half of the one-click pre-fill: VipoMall / AI web prices for some draft lines. Nothing is saved. */
+export async function lookupPricesAction(items: LookupLine[], opts: { skipVipomall?: boolean; skipAi?: boolean }) {
+  const user = await requireUser();
+  return act(async () => {
+    if (!canQuote(user.role)) throw forbidden();
+    const db = await getDb();
+    const t0 = Date.now();
+    const r = await lookupLinePrices(db, items.slice(0, 30), opts);
+    await db.insert(auditLog).values({
+      userId: user.id,
+      action: "price_lookup",
+      entity: "quote_draft",
+      detail: { ms: Date.now() - t0, lines: items.length, ...opts, found: [...r.lines.values()].filter((w) => w.chosen != null).length, error: r.error },
+    });
+    return { lines: [...r.lines.entries()], error: r.error, searchedAt: r.searchedAt };
+  });
 }

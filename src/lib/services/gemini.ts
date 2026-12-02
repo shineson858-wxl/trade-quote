@@ -7,9 +7,10 @@ import { z } from "zod";
 import type { AiBackend, Block, Extraction, SupplierQuote } from "./ai";
 import type { WebBackend } from "./webPrice";
 
-export const GEMINI_MODEL = () => process.env.GEMINI_MODEL || "gemini-flash-latest";
+// Free tier: flash-lite answers in about 1 s while flash is often overloaded (503), so lite goes first.
+export const GEMINI_MODEL = () => process.env.GEMINI_MODEL || "gemini-flash-lite-latest";
 // The free tier is often overloaded (503); fall back to the lighter model rather than fail.
-const FALLBACK_MODEL = "gemini-flash-lite-latest";
+const FALLBACK_MODEL = "gemini-flash-latest";
 
 async function generate<T>(fn: (model: string) => Promise<T>): Promise<T> {
   const models = [...new Set([GEMINI_MODEL(), FALLBACK_MODEL])];

@@ -23,6 +23,10 @@ const ACTION_LABEL: Record<string, string> = {
   web_price_confirm: "采用网络价",
   ai_import_costs: "AI 查进口费用",
   verify: "核实生效",
+  price_lookup: "预填查价",
+  login: "登录",
+  login_failed: "登录失败",
+  password_changed: "修改密码",
 };
 
 /** Who did what and when (manager / admin). Kept forever; nothing here can be edited. */

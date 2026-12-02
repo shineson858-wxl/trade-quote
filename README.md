@@ -69,7 +69,7 @@ npm start
 | `VIPOMALL_BROWSE` | `1` = 一键预填查价时先查 VipoMall（后台浏览器像普通用户一样访问公开搜索页和商品页，一次一页并停顿）。依据与 VipoMall 的合作协议（仅限签约主体自用，不得转给关联公司或第三方）。正式 API 到位后改为 API 模式 |
 | `VIPOMALL_BROWSER_CHANNEL` | VipoMall 浏览模式使用的浏览器，默认 `msedge` |
 | `AI_PROVIDER` | 可选，`anthropic` 或 `gemini`，强制使用某个提供方 |
-| `GEMINI_MODEL` | 默认 `gemini-flash-latest` |
+| `GEMINI_MODEL` | 默认 `gemini-flash-lite-latest`（免费版最快），繁忙时自动改用 `gemini-flash-latest` |
 | `AI_MODEL` | 默认 `claude-opus-5-5` |
 
 ### AI 功能（都需要点按钮触发，只是预填，人工核对确认后才保存）

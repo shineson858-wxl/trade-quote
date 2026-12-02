@@ -1,6 +1,6 @@
 "use client";
 import { useState, useTransition } from "react";
-import { createFromDraftAction, draftFromInquiryAction } from "../actions";
+import { createFromDraftAction, draftFromInquiryAction, lookupPricesAction } from "../actions";
 import { CUSTOMER_TYPE_LABEL } from "@/lib/labels";
 import type { Draft, DraftLine } from "@/lib/services/autofill";
 import { formatMoney } from "@/lib/pricing";
@@ -21,6 +21,51 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
   const [err, setErr] = useState<string | null>(null);
   const [requiredDate, setRequiredDate] = useState("");
   const [pending, start] = useTransition();
+  // Price lookup runs after the draft is on screen; the quoter can review (and even confirm) meanwhile.
+  const [lookup, setLookup] = useState<{ done: number; total: number; stage: string } | null>(null);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+
+  const applyWeb = (entries: [number, NonNullable<DraftLine["web"]>][]) =>
+    setLines((ls) => ls.map((l, i) => {
+      const hit = entries.find(([line]) => line === i + 1);
+      return hit ? { ...l, web: hit[1] } : l;
+    }));
+
+  const runLookup = async (ls: DraftLine[]) => {
+    setLookupError(null);
+    const items = ls.map((l, i) => ({ line: i + 1, productId: l.productId, item: l.item, brand: l.brand, model: l.model, spec: l.spec, unit: l.unit }));
+    const found = new Set<number>();
+    const errors: string[] = [];
+    // 1) VipoMall, one line at a time so prices appear as they are found.
+    for (let k = 0; k < items.length; k++) {
+      setLookup({ done: k, total: items.length, stage: "VipoMall" });
+      const r = await lookupPricesAction([items[k]], { skipAi: true });
+      if (!r.ok) { errors.push(r.error); continue; }
+      if (r.data.error) errors.push(r.data.error);
+      const ok = r.data.lines.filter(([, w]) => w.chosen != null);
+      ok.forEach(([line]) => found.add(line));
+      applyWeb(r.data.lines);
+    }
+    // 2) One AI web search for everything VipoMall did not price.
+    const rest = items.filter((it) => !found.has(it.line));
+    if (rest.length) {
+      setLookup({ done: items.length - rest.length, total: items.length, stage: "AI 联网搜索" });
+      const r = await lookupPricesAction(rest, { skipVipomall: true });
+      if (!r.ok) errors.push(r.error);
+      else {
+        if (r.data.error) errors.push(r.data.error);
+        // Keep the VipoMall reason when AI found nothing either.
+        setLines((cur) => cur.map((l, i) => {
+          const hit = r.data.lines.find(([line]) => line === i + 1);
+          if (!hit) return l;
+          const w = hit[1];
+          return { ...l, web: w.chosen != null ? w : { ...w, reason: [l.web?.reason, w.reason].filter(Boolean).join("；") } };
+        }));
+      }
+    }
+    setLookup(null);
+    if (errors.length) setLookupError([...new Set(errors)].join("；"));
+  };
 
   const recognize = () =>
     start(async () => {
@@ -32,6 +77,7 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
       if (!r.ok) return setErr(r.error);
       setDraft(r.data);
       setLines(r.data.lines);
+      if (aiEnabled && r.data.lines.length) void runLookup(r.data.lines);
       if (r.data.requiredDate) setRequiredDate(r.data.requiredDate);
       if (r.data.customerId && !customerId) setCustomerId(r.data.customerId);
     });
@@ -54,6 +100,7 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
             model: l.model,
             spec: l.spec,
             webOffer: offer,
+            webSearchedAt: l.web?.searchedAt ?? null,
           };
         }),
         webSearchedAt: draft?.webSearchedAt,
@@ -97,7 +144,7 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
           AI 只读取你粘贴或上传的询价内容和商品名称，不会收到任何价格、成本或其他客户的信息。识别结果只是预填，需要你核对后确认才会生成报价单。
         </p>
         <button type="button" className="btn-primary" disabled={pending || (!text.trim() && !files.length)} onClick={recognize}>
-          {pending && !draft ? (aiEnabled ? "识别并联网查价中，约 1–2 分钟… Đang xử lý…" : "识别中… Đang nhận diện…") : aiEnabled ? "AI 识别并查价预填 / AI điền trước" : "识别预填 / Nhận diện"}
+          {pending && !draft ? (aiEnabled ? "AI 识别中，约 10–20 秒… Đang nhận diện…" : "识别中… Đang nhận diện…") : aiEnabled ? "AI 识别并查价预填 / AI điền trước" : "识别预填 / Nhận diện"}
         </button>
       </div>
 
@@ -147,7 +194,7 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
                     </td>
                     <td className="text-xs">
                       {!l.web ? (
-                        <span className="text-slate-400">—</span>
+                        <span className="text-slate-400">{lookup ? "查价中…" : "—"}</span>
                       ) : (
                         <>
                           {l.web.offers.some((o) => o.ok) && (
@@ -163,7 +210,7 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
                             return (
                               <div className="mt-1">
                                 <a className="break-all text-sky-700 underline" href={o.url!} target="_blank" rel="noreferrer noopener">{o.pageTitle || o.url}</a>
-                                <div className="text-slate-500">{o.priceIncludesVat == null ? "含税未知" : o.priceIncludesVat ? "含税" : "不含税"}{o.terms ? ` · ${o.terms}` : ""} · 查询于 {draft.webSearchedAt?.slice(0, 16).replace("T", " ")}</div>
+                                <div className="text-slate-500">{o.priceIncludesVat == null ? "含税未知" : o.priceIncludesVat ? "含税" : "不含税"}{o.terms ? ` · ${o.terms}` : ""} · 查询于 {l.web.searchedAt?.slice(0, 16).replace("T", " ")}</div>
                               </div>
                             );
                           })()}
@@ -185,10 +232,16 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
               <ul className="list-disc pl-5">{draft.notices.map((n) => <li key={n}>{n}</li>)}</ul>
             </div>
           )}
+          {lookup && (
+            <div className="rounded-md border border-sky-200 bg-sky-50 p-2 text-sm text-sky-900">
+              正在查价（{lookup.stage}）：{lookup.done}/{lookup.total} 行… 可以先核对商品和数量 / Đang tra giá…
+            </div>
+          )}
+          {lookupError && <div className="rounded-md border border-red-200 bg-red-50 p-2 text-sm text-red-800">{lookupError}</div>}
           {draft.webError && (
             <div className="rounded-md border border-red-200 bg-red-50 p-2 text-sm text-red-800">{draft.webError}</div>
           )}
-          {draft.webSearchedAt && !draft.webError && (
+          {lines.some((l) => l.web) && (
             <p className="text-xs text-slate-500">
               网络参考价来自 AI 联网搜索，每条都有品牌、供应商和来源链接。确认后会存为“AI 网络参考价”（有效 30 天），系统据此计算建议售价；没有可靠来源的行不填价格。
             </p>

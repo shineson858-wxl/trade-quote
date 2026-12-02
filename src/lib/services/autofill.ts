@@ -41,7 +41,7 @@ export type DraftLine = {
   matchedBy: "local" | "ai" | null;
   candidates: { productId: number; label: string; score: number }[];
   /** Web lookup for this line: offers (checked) and, when none is usable, the reason. */
-  web?: { offers: CheckedOffer[]; reason: string | null; chosen: number | null };
+  web?: { offers: CheckedOffer[]; reason: string | null; chosen: number | null; searchedAt?: string };
 };
 
 export type Draft = {
@@ -153,28 +153,12 @@ export async function buildDraft(
   let webError: string | null = null;
   let webSearchedAt: string | null = null;
   if (opts.web && lines.length) {
-    const items = [];
-    for (const [i, l] of lines.entries()) {
-      if (l.productId) {
-        const [row] = await db
-          .select({ p: products, brand: brands.name })
-          .from(products)
-          .innerJoin(brands, eq(brands.id, products.brandId))
-          .where(eq(products.id, l.productId));
-        items.push({ line: i + 1, query: productQuery({ ...row.p, brand: row.brand }), brand: row.brand });
-      } else {
-        const q = [l.brand && `Brand: ${l.brand}`, `Product: ${l.item}`, l.model && `Model: ${l.model}`, l.spec && `Specification: ${l.spec}`, l.unit && `Unit: ${l.unit}`];
-        items.push({ line: i + 1, query: q.filter(Boolean).join("\n"), brand: l.brand });
-      }
-    }
-    const res = await searchWebPricesBatch(items, opts.webBackend);
+    const res = await lookupLinePrices(db, lines.map((l, i) => ({ line: i + 1, ...l })), { webBackend: opts.webBackend });
     webError = res.error;
     webSearchedAt = res.searchedAt;
-    for (const [line, r] of res.lines) {
-      const okIdx = r.offers.map((o, k) => (o.ok ? k : -1)).filter((k) => k >= 0);
-      lines[line - 1].web = { offers: r.offers, reason: r.reason, chosen: okIdx[0] ?? null };
-    }
+    for (const [line, w] of res.lines) lines[line - 1].web = w;
   }
+
 
   const customerCandidates = await matchCustomer(db, ex?.customer ?? null);
   return {
@@ -198,7 +182,7 @@ export async function buildDraft(
 export type DraftConfirm = {
   customerId: number;
   inquiryText: string;
-  lines: { productId: number | null; item: string; qty: string; unit: string; brand?: string | null; model?: string | null; spec?: string | null; webOffer?: (Offer & { sig?: string }) | null }[];
+  lines: { productId: number | null; item: string; qty: string; unit: string; brand?: string | null; model?: string | null; spec?: string | null; webOffer?: (Offer & { sig?: string }) | null; webSearchedAt?: string | null }[];
   webSearchedAt?: string | null;
   deliveryTime?: string;
   requiredDate?: string | null;
@@ -219,7 +203,7 @@ export async function createQuoteFromDraft(db: DB, actor: Actor, d: DraftConfirm
     // Adopted web price: an unknown product is created with the offer's brand, then the price is stored with its source.
     if (l.webOffer) {
       if (!l.productId) l.productId = await productFromOffer(db, l, l.webOffer);
-      await saveWebPrice(db, actor, { productId: l.productId, offer: l.webOffer, searchedAt: d.webSearchedAt ?? new Date().toISOString() });
+      await saveWebPrice(db, actor, { productId: l.productId, offer: l.webOffer, searchedAt: l.webSearchedAt ?? d.webSearchedAt ?? new Date().toISOString() });
     }
     if (l.productId) {
       const c = await costProduct(db, {
@@ -274,4 +258,40 @@ export async function rememberAlias(db: DB, productId: number, text: string) {
   if (known.includes(norm(alias))) return;
   const aliases = [...p.aliases.split("|").filter(Boolean), alias].slice(-30).join("|");
   await db.update(products).set({ aliases }).where(eq(products.id, productId));
+}
+
+export type LookupLine = Pick<DraftLine, "productId" | "item" | "brand" | "model" | "spec" | "unit"> & { line: number };
+
+/**
+ * Price lookup for draft lines (VipoMall first, then AI web search). Runs after the draft is shown, so the draft
+ * itself stays within the 15-second target; the page calls it line by line for VipoMall and once for the rest.
+ */
+export async function lookupLinePrices(
+  db: DB,
+  items: LookupLine[],
+  opts: { webBackend?: WebBackend; skipVipomall?: boolean; skipAi?: boolean } = {},
+) {
+  const batch = [];
+  for (const l of items) {
+    if (l.productId) {
+      const [row] = await db
+        .select({ p: products, brand: brands.name })
+        .from(products)
+        .innerJoin(brands, eq(brands.id, products.brandId))
+        .where(eq(products.id, l.productId));
+      if (row) {
+        batch.push({ line: l.line, query: productQuery({ ...row.p, brand: row.brand }), brand: row.brand });
+        continue;
+      }
+    }
+    const q = [l.brand && `Brand: ${l.brand}`, `Product: ${l.item}`, l.model && `Model: ${l.model}`, l.spec && `Specification: ${l.spec}`, l.unit && `Unit: ${l.unit}`];
+    batch.push({ line: l.line, query: q.filter(Boolean).join("\n"), brand: l.brand });
+  }
+  const res = await searchWebPricesBatch(batch, opts.webBackend, undefined, { skipVipomall: opts.skipVipomall, skipAi: opts.skipAi });
+  const lines = new Map<number, NonNullable<DraftLine["web"]>>();
+  for (const [line, r] of res.lines) {
+    const okIdx = r.offers.map((o, k) => (o.ok ? k : -1)).filter((k) => k >= 0);
+    lines.set(line, { offers: r.offers, reason: r.reason, chosen: okIdx[0] ?? null, searchedAt: res.searchedAt });
+  }
+  return { lines, error: res.error, searchedAt: res.searchedAt };
 }

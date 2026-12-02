@@ -1,5 +1,18 @@
 # 部署：越南北宁办公室
 
+现成的部署文件在 `deploy/`：
+
+| 文件 | 用途 |
+|---|---|
+| `deploy/linux/Caddyfile` | HTTPS 反向代理（自动证书） |
+| `deploy/linux/trade-quote.service` | 开机自启、崩溃自动重启 |
+| `deploy/linux/backup.sh` / `deploy/windows/backup.ps1` | 每日备份 + rclone 异地上传，本地保留 14 天 |
+| `deploy/linux/restore-drill.sh` / `deploy/windows/restore-drill.ps1` | 每月恢复演练：恢复到临时库并清点数据，输出一行记录 |
+| `deploy/windows/start.ps1` | Windows 服务器开机启动（计划任务） |
+| `deploy/check.sh` | 部署后检查：`/api/health`、HTTPS 证书、登录页响应时间 |
+
+`/api/health` 不需要登录，返回版本号和数据库是否正常，可接监控（如 UptimeRobot）。
+
 目标：系统放在北宁办公室的服务器上，办公室内网和在中国的业务员都能用，有域名和 HTTPS，数据库每天异地备份。
 
 ## 1. 服务器

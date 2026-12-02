@@ -292,7 +292,12 @@ export function quotaMessage(e: unknown): string {
   return `AI 联网查价失败：${describeAiError(e)}`;
 }
 
-export async function searchWebPricesBatch(items: BatchItem[], given?: WebBackend, systemOverride?: string): Promise<BatchResult> {
+export async function searchWebPricesBatch(
+  items: BatchItem[],
+  given?: WebBackend,
+  systemOverride?: string,
+  only: { skipVipomall?: boolean; skipAi?: boolean } = {},
+): Promise<BatchResult> {
   const searchedAt = new Date().toISOString();
   const lines = new Map<number, BatchLineResult>();
   const searchable = items.filter((i) => {
@@ -307,7 +312,7 @@ export async function searchWebPricesBatch(items: BatchItem[], given?: WebBacken
   // 1) VipoMall partner API first (traceable by construction, no AI quota). Lines it answers skip the web search.
   let vipoError: string | null = null;
   const vipoMiss = new Map<number, string>();
-  if (!given && vipomallEnabled()) {
+  if (!given && !only.skipVipomall && vipomallEnabled()) {
     const v = await searchVipomall(searchable.map((i) => ({ line: i.line, query: i.query, brand: i.brand! })));
     vipoError = v.error;
     console.info(`[price lookup] VipoMall: ${searchable.length} line(s), ${[...v.results.values()].reduce((n, o) => n + o.length, 0)} offer(s)${v.error ? `, error: ${v.error}` : ""}`);
@@ -322,6 +327,11 @@ export async function searchWebPricesBatch(items: BatchItem[], given?: WebBacken
       }
     }
     if (!searchable.length) return { lines, error: vipoError, searchedAt };
+  }
+
+  if (only.skipAi) {
+    for (const it of searchable) lines.set(it.line, { offers: [], reason: vipoMiss.get(it.line) ?? "VipoMall 未查询" });
+    return { lines, error: vipoError, searchedAt };
   }
 
   // 2) AI web search for the rest.

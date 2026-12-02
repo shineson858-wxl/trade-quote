@@ -45,7 +45,8 @@ export function Nav({ user, badges = {} }: { user: Actor; badges?: Partial<Recor
           <span className="ml-2 align-middle text-[11px] font-normal text-slate-400" title={`构建日期 ${APP_BUILT}`}>{versionLabel()}</span>
         </Link>
         <div className="flex items-center gap-2 text-xs text-slate-600">
-          <span className="hidden sm:inline">{user.name} · {ROLE_LABEL[r]}</span>
+          <Link href="/account" className="hidden hover:underline sm:inline" title="修改密码 / Đổi mật khẩu">{user.name} · {ROLE_LABEL[r]}</Link>
+          <Link href="/account" className="sm:hidden" title="我的账号">👤</Link>
           <form action={logoutAction}>
             <button className="btn !px-2 !py-1 text-xs">退出 Thoát</button>
           </form>
