@@ -48,8 +48,13 @@ export async function aiReadSupplierQuoteAction(form: FormData) {
     if (!aiEnabled()) throw new AppError("invalid", "未配置 AI 密钥 / Chưa cấu hình AI");
     const files = await readInquiryFiles(form.getAll("files").filter((f): f is File => f instanceof File));
     if (!files.length) throw new AppError("invalid", "请选择供应商报价单文件 / Chọn tệp báo giá NCC");
-    const q = await aiExtractSupplierQuote(files);
-    if (!q) throw new AppError("ai_failed", "AI 未能识别该文件，请改用 Excel 导入或手工录入 / AI không đọc được tệp");
+    let q;
+    try {
+      q = await aiExtractSupplierQuote(files);
+    } catch (e) {
+      throw new AppError("ai_failed", `AI 识别失败：${(e as Error).message}。请稍后再试，或改用 Excel 导入、手工录入。`);
+    }
+    if (!q) throw new AppError("ai_failed", "AI 没有返回可用的识别结果（可能被拒绝或文件看不清），请改用 Excel 导入或手工录入 / AI không đọc được tệp");
     return { rows: rowsFromSupplierQuote(q, files.map((f) => f.name).join(", ")), notes: q.notes };
   });
 }

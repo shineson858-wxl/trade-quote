@@ -36,10 +36,16 @@ const vnd = (s: string) => s.replace(/[^\d]/g, "");
 const compact = (s: string) => norm(s).replace(/\s+/g, "");
 
 /** Pick the variant whose name contains the model (ignoring spaces, dashes and case). */
+/** Second-hand, refurbished or recycled goods are never a valid price reference for new products. */
+export const NOT_NEW = /đã qua sử dụng|qua sử dụng|tái chế|(^|[\s,(\-])cũ($|[\s,.)\-])|二手|回收|翻新|拆机|\bused\b|refurbish|second[- ]hand/i;
+
 export function pickVariant(variants: Detail["variants"], model: string | null) {
+  variants = variants.filter((v) => !NOT_NEW.test(v.name));
   if (model) {
-    const m = compact(model);
-    const hit = variants.find((v) => compact(v.name).includes(m));
+    // The model must appear as a whole code: P2422H matches "P2422H 24inch" but not "P2422HE".
+    // compact() leaves only letters and digits, and norm() turns every separator into one space.
+    const re = new RegExp(`(^|[^a-z0-9])${compact(model).split("").join(" ?")}($|[^a-z0-9])`);
+    const hit = variants.find((v) => re.test(norm(v.name)));
     if (hit) return hit;
     return null;
   }
@@ -114,17 +120,19 @@ export async function browseVipomall(q: VipoQuery, model: string | null): Promis
       return out;
     });
 
+    console.info(`[vipomall] keyword "${keyword}", model ${model ?? "-"}: ${cards.length} card(s), ${cards.filter((c) => c.url).length} with link`);
     if (process.env.VIPOMALL_DEBUG) console.log("vipomall cards", JSON.stringify(cards.slice(0, 6)));
     // Only cards that name the brand (and the model when we have one) are worth opening.
     const b = compact(q.brand);
     const m = model ? compact(model) : null;
-    const relevant = cards.filter((c) => c.url && compact(c.title).includes(b) && (!m || compact(c.title).includes(m.slice(0, Math.min(m.length, 8)))));
+    const relevant = cards.filter((c) => c.url && !NOT_NEW.test(c.title) && compact(c.title).includes(b) && (!m || compact(c.title).includes(m.slice(0, Math.min(m.length, 8)))));
     const offers: Offer[] = [];
     for (const c of relevant.slice(0, MAX_DETAILS)) {
       await sleep(PAUSE_MS);
       const url = new URL(c.url!, BASE).toString();
       await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45_000 });
-      await page.waitForSelector("text=Nhà bán", { timeout: 20_000 }).catch(() => null);
+      // Variant prices render after the page shell; wait for them, not just the seller line.
+      await page.waitForFunction(() => /\(\d+ SP có sẵn\)/.test(document.body.innerText), undefined, { timeout: 30_000 }).catch(() => null);
       const { text, title, chinese } = await page.evaluate(() => ({
         text: document.body.innerText,
         title: document.title.replace(/\s*\|\s*Vipo Mall\s*$/, ""),
@@ -132,6 +140,7 @@ export async function browseVipomall(q: VipoQuery, model: string | null): Promis
       }));
       const d = parseDetailText(text, title);
       const v = pickVariant(d.variants, model);
+      console.info(`[vipomall] ${url.slice(0, 60)}…: ${d.variants.length} variant(s), match ${v ? v.name : "none"}`);
       if (!v) continue;
       offers.push({
         supplier: d.shop || d.seller || null,

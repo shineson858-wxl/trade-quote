@@ -176,6 +176,12 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
               </tbody>
             </table>
           </div>
+          {draft.notices.length > 0 && (
+            <div className="rounded-md border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
+              <b>AI 辅助未完全起作用 / AI chưa hoạt động đầy đủ：</b>
+              <ul className="list-disc pl-5">{draft.notices.map((n) => <li key={n}>{n}</li>)}</ul>
+            </div>
+          )}
           {draft.webError && (
             <div className="rounded-md border border-red-200 bg-red-50 p-2 text-sm text-red-800">{draft.webError}</div>
           )}

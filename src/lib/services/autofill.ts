@@ -14,6 +14,16 @@ import { brands, products } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { productQuery, saveWebPrice, searchWebPricesBatch, type CheckedOffer, type Offer, type WebBackend } from "./webPrice";
 import { ensureBrand } from "./master";
+import { modelOf } from "./vipomall";
+
+const compactModel = (s: string) => norm(s).replace(/\s+/g, "");
+/** Two model numbers conflict when both are known and neither contains the other (6ES7212 vs 6ES7214). */
+export function modelsConflict(a: string | null | undefined, b: string | null | undefined) {
+  if (!a || !b) return false;
+  const x = compactModel(a);
+  const y = compactModel(b);
+  return !!x && !!y && !x.includes(y) && !y.includes(x);
+}
 import { autoSku } from "./priceImport";
 import { costProduct } from "./costing";
 import { createQuote, saveLines, type Actor, type LineInput } from "./quotes";
@@ -48,6 +58,8 @@ export type Draft = {
   /** Set when the web lookup as a whole did not run (quota, busy, no key). */
   webError: string | null;
   webSearchedAt: string | null;
+  /** What did not work in this pre-fill and why, in plain words. */
+  notices: string[];
 };
 
 function nameScore(a: string, b: string) {
@@ -80,9 +92,12 @@ export async function buildDraft(
   opts: { web?: boolean; webBackend?: WebBackend } = {},
 ): Promise<Draft> {
   const backend = given ?? (await defaultBackend()) ?? undefined;
-  const ex = backend ? await aiExtract(input.text, input.files, backend) : null;
+  const notices: string[] = [];
+  const ex = backend ? await aiExtract(input.text, input.files, backend, notices) : null;
+  if (!backend) notices.push("未配置 AI 密钥：只按本地规则拆行，没有 AI 识别和联网查价 / Chưa cấu hình AI");
   const index = await productIndex(db);
   const brandOf = new Map(index.map((p) => [p.productId, norm(p.brand)]));
+  const modelById = new Map(index.map((p) => [p.productId, p.model]));
 
   const raw: Omit<DraftLine, "productId" | "matchedBy" | "candidates">[] = ex
     ? ex.lines.map((l) => ({ item: l.item, brand: l.brand, model: l.model, spec: l.spec, qty: l.qty ?? "1", unit: l.unit ?? "" }))
@@ -100,7 +115,10 @@ export async function buildDraft(
       const same = cands.filter((c) => brandOf.get(c.productId) === b);
       if (same.length) cands = same;
     }
-    const best = cands[0];
+    // Never auto-match a product whose model number differs from the one the customer asked for.
+    const lineModel = l.model || modelOf(`${l.item} ${l.spec ?? ""}`);
+    const modelOk = (pid: number) => !modelsConflict(lineModel, modelById.get(pid));
+    const best = cands.find((c) => modelOk(c.productId));
     const auto = best && best.score >= AUTO_MATCH ? best.productId : null;
     return {
       ...l,
@@ -120,8 +138,10 @@ export async function buildDraft(
         text: [l.brand, l.item, l.model, l.spec].filter(Boolean).join(" "),
         candidates: l.candidates.map((c) => ({ productId: c.productId, label: c.label })),
       }));
-    const picks = await aiPick(reqs, backend);
+    const picks = await aiPick(reqs, backend, notices);
     for (const [line, pid] of picks) {
+      const ln = lines[line - 1];
+      if (pid && modelsConflict(ln.model || modelOf(`${ln.item} ${ln.spec ?? ""}`), modelById.get(pid))) continue;
       if (pid) {
         lines[line - 1].productId = pid;
         lines[line - 1].matchedBy = "ai";
@@ -169,6 +189,7 @@ export async function buildDraft(
     missing: ex?.missing ?? [],
     webError,
     webSearchedAt,
+    notices,
   };
 }
 

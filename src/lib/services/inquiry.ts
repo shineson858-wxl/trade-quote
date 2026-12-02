@@ -91,6 +91,7 @@ export async function productIndex(db: DB) {
     sku: p.sku,
     unit: p.unit,
     brand,
+    model: p.model,
     label: [p.nameZh, p.nameVi, brand, p.model, p.spec].filter(Boolean).join(" · "),
     haystacks: [[brand, p.model, p.nameZh, p.nameVi, p.nameEn, p.spec].join(" "), p.sku, p.model, `${p.nameZh} ${p.spec}`, `${p.nameVi} ${p.spec}`, `${p.nameEn} ${p.spec}`, `${brand} ${p.model}`, ...p.aliases.split("|")].filter(Boolean),
   }));

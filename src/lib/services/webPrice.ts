@@ -16,7 +16,7 @@ import { canEditPurchasePrices, canQuote, type Role } from "@/lib/perm";
 
 /** Decided by the person (2026-12-01, option B): salespeople may run and confirm web lookups on their quotes. */
 export const canWebPrice = (r: Role) => canEditPurchasePrices(r) || canQuote(r);
-import { aiProvider, MODEL } from "./ai";
+import { aiProvider, describeAiError, MODEL } from "./ai";
 import { norm } from "./inquiry";
 import { ensureSupplier } from "./master";
 import { searchVipomall, vipomallEnabled } from "./vipomall";
@@ -204,14 +204,12 @@ export async function searchWebPrices(db: DB, actor: Actor, productId: number, g
   try {
     out = await backend(`Find current prices for this product:\n${query}`);
   } catch (e) {
-    console.error("web price search failed", e);
-    const status = (e as { status?: number }).status;
-    if (status === 429) throw new AppError("ai_quota", "AI 额度已用完或请求太频繁，请稍后再试（免费版有每日限额）/ Hết hạn mức AI, thử lại sau");
-    if (status === 503) throw new AppError("ai_busy", "AI 服务繁忙，请稍后再试 / Dịch vụ AI đang bận");
-    throw new AppError("ai_failed", "网络查价失败，请稍后再试 / Tra giá thất bại");
+    const why = describeAiError(e);
+    console.error("[price lookup] single web search failed:", why, e);
+    throw new AppError("ai_failed", `网络查价失败：${why}`);
   }
   const parsed = parseOffers(out.text);
-  if (!parsed) throw new AppError("ai_failed", "AI 没有返回可用的结果，请稍后再试");
+  if (!parsed) throw new AppError("ai_failed", "AI 没有按要求返回结果（可能被拒绝或格式不对），请稍后再试");
   await db.insert(auditLog).values({ userId: actor.id, action: "web_price_search", entity: "product", entityId: productId, detail: { offers: parsed.offers.length } });
   const searchedAt = new Date().toISOString();
   return {
@@ -290,10 +288,7 @@ export function batchPrompt(items: BatchItem[]) {
 }
 
 export function quotaMessage(e: unknown): string {
-  const status = (e as { status?: number }).status;
-  if (status === 429) return "AI 联网搜索额度已用完（免费版每天次数很少），本次没有查价。请稍后再试，或换用付费密钥。";
-  if (status === 503) return "AI 服务繁忙，本次没有查价，请稍后再试。";
-  return "AI 联网查价失败，本次没有查价。";
+  return `AI 联网查价失败：${describeAiError(e)}`;
 }
 
 export async function searchWebPricesBatch(items: BatchItem[], given?: WebBackend, systemOverride?: string): Promise<BatchResult> {
@@ -310,6 +305,7 @@ export async function searchWebPricesBatch(items: BatchItem[], given?: WebBacken
 
   // 1) VipoMall partner API first (traceable by construction, no AI quota). Lines it answers skip the web search.
   let vipoError: string | null = null;
+  const vipoMiss = new Map<number, string>();
   if (!given && vipomallEnabled()) {
     const v = await searchVipomall(searchable.map((i) => ({ line: i.line, query: i.query, brand: i.brand! })));
     vipoError = v.error;
@@ -320,6 +316,8 @@ export async function searchWebPricesBatch(items: BatchItem[], given?: WebBacken
       if (checked.some((o) => o.ok)) {
         lines.set(it.line, { offers: checked, reason: null });
         searchable.splice(searchable.indexOf(it), 1);
+      } else {
+        vipoMiss.set(it.line, v.error ? "VipoMall 查询出错" : offers.length ? "VipoMall 的结果品牌或型号不符" : "VipoMall 没找到与型号一致的商品");
       }
     }
     if (!searchable.length) return { lines, error: vipoError, searchedAt };
@@ -327,7 +325,10 @@ export async function searchWebPricesBatch(items: BatchItem[], given?: WebBacken
 
   // 2) AI web search for the rest.
   const backend = given ?? (await defaultWebBackend(systemOverride ?? BATCH_SYSTEM));
-  if (!backend) return { lines, error: "未配置 AI 密钥，没有查价", searchedAt };
+  if (!backend) {
+    for (const it of searchable) lines.set(it.line, { offers: [], reason: [vipoMiss.get(it.line), "未配置 AI 密钥，没有联网搜索"].filter(Boolean).join("；") });
+    return { lines, error: vipoError, searchedAt };
+  }
   let out: { text: string; urls: string[] } | null = null;
   let error: string | null = null;
   for (let attempt = 0; attempt < 2 && !out; attempt++) {
@@ -335,13 +336,21 @@ export async function searchWebPricesBatch(items: BatchItem[], given?: WebBacken
       out = await backend(batchPrompt(searchable));
     } catch (e) {
       error = quotaMessage(e);
+      console.error("[price lookup] AI web search failed:", error);
       const status = (e as { status?: number }).status;
       // Per-minute limits clear quickly: one retry after a short pause.
       if (status === 429 && attempt === 0) await new Promise((r) => setTimeout(r, 20_000));
       else break;
     }
   }
-  if (!out) return { lines, error: [vipoError, error].filter(Boolean).join("；"), searchedAt };
+  if (!out) {
+    // Say per line why there is no price, instead of leaving the cell empty.
+    for (const it of searchable) {
+      lines.set(it.line, { offers: [], reason: [vipoMiss.get(it.line), `AI 联网搜索没有执行：${error ?? "未配置 AI 密钥"}`].filter(Boolean).join("；") });
+    }
+    console.info(`[price lookup] AI web search skipped for ${searchable.length} line(s): ${error}`);
+    return { lines, error: [vipoError, error].filter(Boolean).join("；"), searchedAt };
+  }
   const m = out.text.match(/```json\s*([\s\S]*?)```/i);
   let parsed: z.infer<typeof BatchSchema> | null = null;
   try {
@@ -356,7 +365,9 @@ export async function searchWebPricesBatch(items: BatchItem[], given?: WebBacken
     const ok = offers.filter((o) => o.ok);
     lines.set(it.line, {
       offers,
-      reason: ok.length ? null : got?.note || (offers.length ? "找到的结果都不满足品牌、供应商、价格和来源要求" : "网上没有找到带价格的可靠来源"),
+      reason: ok.length
+        ? null
+        : [vipoMiss.get(it.line), got?.note || (offers.length ? "AI 找到的结果都不满足品牌、供应商、价格和来源要求" : "AI 联网搜索没有找到带价格的可靠来源")].filter(Boolean).join("；"),
     });
   }
   return { lines, error: null, searchedAt };

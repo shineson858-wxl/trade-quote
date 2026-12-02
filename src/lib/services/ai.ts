@@ -131,6 +131,24 @@ export const claudeBackend: AiBackend = {
   },
 };
 
+/** Plain-language reason for an AI failure, shown to the user (Chinese / Vietnamese). */
+export function describeAiError(e: unknown): string {
+  const err = e as { status?: number; name?: string; message?: string; code?: string };
+  const prov = aiProvider() === "gemini" ? "Gemini" : aiProvider() === "anthropic" ? "Claude" : "AI";
+  const s = err?.status;
+  if (s === 400 && /api key|API_KEY/i.test(err.message ?? "")) return `${prov} 密钥无效 / Khóa API không hợp lệ`;
+  if (s === 401 || s === 403) return `${prov} 密钥无效或没有权限 / Khóa API không hợp lệ`;
+  if (s === 429) return `${prov} 额度用完或请求太频繁（免费版每天次数有限）/ Hết hạn mức`;
+  if (s === 404) return `${prov} 模型不可用 / Mô hình không khả dụng`;
+  if (s === 500 || s === 502 || s === 503 || s === 529) return `${prov} 服务繁忙 / Dịch vụ đang bận`;
+  if (err?.name === "TimeoutError" || err?.name === "AbortError" || /timed? ?out/i.test(err?.message ?? "")) return `${prov} 响应超时 / Hết thời gian chờ`;
+  if (/fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|network/i.test(`${err?.message} ${err?.code}`)) return `连不上 ${prov} 服务器，请检查网络 / Không kết nối được`;
+  return `${prov} 调用失败：${(err?.message ?? String(e)).slice(0, 120)}`;
+}
+
+/** Collects what each AI step did, for the page and the server log. */
+export type AiNotes = string[];
+
 /** Backend for the configured provider, or null when no key is set. */
 export async function defaultBackend(): Promise<AiBackend | null> {
   const p = aiProvider();
@@ -142,18 +160,26 @@ export async function defaultBackend(): Promise<AiBackend | null> {
   return null;
 }
 
-export async function aiExtract(text: string, files: InquiryFile[], given?: AiBackend): Promise<Extraction | null> {
+export async function aiExtract(text: string, files: InquiryFile[], given?: AiBackend, notes?: AiNotes): Promise<Extraction | null> {
   const backend = given ?? (await defaultBackend());
-  if (!backend) return null;
+  if (!backend) {
+    notes?.push("未配置 AI 密钥，询价按本地规则拆行 / Chưa cấu hình AI");
+    return null;
+  }
   try {
-    return await backend.extract(inquiryBlocks(text, files));
+    const r = await backend.extract(inquiryBlocks(text, files));
+    if (!r) notes?.push("AI 没有返回可用的识别结果（可能被拒绝或格式不对），已按本地规则拆行");
+    console.info(`[ai] extract: ${r ? `${r.lines.length} line(s)` : "no result"}`);
+    return r;
   } catch (e) {
-    console.error("AI extraction failed", e);
+    const why = describeAiError(e);
+    console.error("[ai] extract failed:", why, e);
+    notes?.push(`AI 识别失败：${why}。已按本地规则拆行，请仔细核对。`);
     return null;
   }
 }
 
-export async function aiPick(reqs: PickRequest[], given?: AiBackend): Promise<Map<number, number | null>> {
+export async function aiPick(reqs: PickRequest[], given?: AiBackend, notes?: AiNotes): Promise<Map<number, number | null>> {
   const out = new Map<number, number | null>();
   const backend = given ?? (await defaultBackend());
   if (!reqs.length || !backend) return out;
@@ -164,8 +190,11 @@ export async function aiPick(reqs: PickRequest[], given?: AiBackend): Promise<Ma
       // Only accept an id that was actually offered for that line.
       if (req && (p.productId == null || req.candidates.some((c) => c.productId === p.productId))) out.set(p.line, p.productId);
     }
+    console.info(`[ai] pick: ${reqs.length} line(s), ${[...out.values()].filter(Boolean).length} matched`);
   } catch (e) {
-    console.error("AI product pick failed", e);
+    const why = describeAiError(e);
+    console.error("[ai] pick failed:", why, e);
+    notes?.push(`AI 匹配商品失败：${why}。未匹配的行请在报价单里手动选择商品。`);
   }
   return out;
 }
@@ -241,7 +270,8 @@ export async function aiExtractSupplierQuote(files: InquiryFile[], backend?: (bl
     if (res.stop_reason === "refusal") return null;
     return res.parsed_output ?? null;
   } catch (e) {
-    console.error("AI supplier quote extraction failed", e);
-    return null;
+    console.error("[ai] supplier quote extraction failed", e);
+    // Let the caller show the reason.
+    throw new Error(describeAiError(e));
   }
 }

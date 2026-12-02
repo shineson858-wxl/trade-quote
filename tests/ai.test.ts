@@ -291,8 +291,9 @@ describe("VipoMall source", () => {
       const l1 = r.lines.get(1)!;
       expect(l1.offers[0].ok).toBe(true);
       expect(l1.offers[0].source).toBe("vipomall");
-      expect(r.lines.has(2)).toBe(false);
-      expect(r.error).toContain("未配置 AI 密钥");
+      expect(r.lines.get(2)?.offers).toEqual([]);
+      expect(r.lines.get(2)?.reason).toContain("VipoMall 没找到");
+      expect(r.lines.get(2)?.reason).toContain("未配置 AI 密钥");
       const pid = ctx.seed.products["SIE-S7-1200"];
       await saveWebPrice(ctx.db, ctx.actor("sales1"), { productId: pid, offer: l1.offers[0], searchedAt: r.searchedAt });
       const [pp] = await ctx.db.select().from(purchasePrices).where(eq(purchasePrices.productId, pid));
@@ -318,9 +319,50 @@ describe("VipoMall browse parsing", () => {
     expect(d.variants).toEqual([{ name: "6ES7212-1AG50-0XB0", price: "4826399" }, { name: "6ES7214-1AH50-0XB0", price: "7705995" }]);
     expect(pickVariant(d.variants, "6ES7214 1AH50")?.price).toBe("7705995");
     expect(pickVariant(d.variants, "6ES7215")).toBeNull();
+    expect(pickVariant([{ name: "Màn hình P2422H đã qua sử dụng", price: "1" }, { name: "P2422H mới", price: "2" }], "P2422H")?.price).toBe("2");
     const { modelOf } = await import("@/lib/services/vipomall");
     expect(modelOf("Brand: Siemens\nProduct: PLC Siemens 6ES7212-1AG50-0XB0\nUnit: bộ")).toBe("6ES7212-1AG50-0XB0");
     expect(modelOf("Brand: Wafer\nProduct: Van bướm\nSpecification: DN100")).toBeNull();
     expect(keywordFor({ line: 1, brand: "Siemens", query: "Brand: Siemens\nModel / part number: 6ES7214-1AG40\nName (ZH): PLC" })).toBe("Siemens 6ES7214-1AG40");
+  });
+});
+
+describe("AI failures are reported, not skipped", () => {
+  it("extraction and matching failures become notices; lines without a web price say why", async () => {
+    const { describeAiError } = await import("@/lib/services/ai");
+    expect(describeAiError({ status: 429 })).toContain("额度");
+    expect(describeAiError({ status: 401 })).toContain("密钥");
+    expect(describeAiError({ name: "TimeoutError" })).toContain("超时");
+    const failing: AiBackend = {
+      async extract() {
+        throw Object.assign(new Error("busy"), { status: 503 });
+      },
+      async pick() {
+        throw Object.assign(new Error("slow"), { name: "TimeoutError" });
+      },
+    };
+    const webBackend: WebBackend = async () => {
+      throw Object.assign(new Error("quota"), { status: 429 });
+    };
+    const d = await buildDraft(ctx.db, { text: "PLC Siemens 6ES7214-1AG40 2 cái\nvan bướm 3 cái", files: [] }, failing, { web: true, webBackend });
+    expect(d.source).toBe("local");
+    expect(d.notices.join()).toContain("AI 识别失败");
+    expect(d.notices.join()).toContain("繁忙");
+    expect(d.webError).toContain("额度");
+    // Local lines carry no brand, so each one says why it got no price.
+    for (const l of d.lines) expect(l.web?.reason).toBeTruthy();
+  });
+});
+
+describe("model numbers guard product matching", () => {
+  it("does not auto-match 6ES7212 to the catalogue's 6ES7214", async () => {
+    const { modelsConflict } = await import("@/lib/services/autofill");
+    expect(modelsConflict("6ES7212-1AG50-0XB0", "6ES7214-1AG40")).toBe(true);
+    expect(modelsConflict("6ES7214-1AG40-0XB0", "6ES7214-1AG40")).toBe(false);
+    expect(modelsConflict(null, "6ES7214-1AG40")).toBe(false);
+    const ex: Extraction = { ...extraction, lines: [{ item: "PLC Siemens S7-1200", brand: "Siemens", model: "6ES7212-1AG50-0XB0", spec: null, qty: "2", unit: "bộ" }] };
+    const { backend } = fakeBackend(ex, () => [{ line: 1, productId: ctx.seed.products["SIE-S7-1200"] }]);
+    const d = await buildDraft(ctx.db, { text: "x", files: [] }, backend);
+    expect(d.lines[0].productId).toBeNull();
   });
 });
