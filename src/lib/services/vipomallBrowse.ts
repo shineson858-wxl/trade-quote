@@ -56,9 +56,22 @@ export function parseDetailText(text: string, title: string): Detail {
 
 export async function browseVipomall(q: VipoQuery, model: string | null): Promise<Offer[]> {
   const { chromium } = await import("playwright");
-  const browser = await chromium.launch({ channel: process.env.VIPOMALL_BROWSER_CHANNEL || "msedge", headless: true });
+  const browser = await chromium.launch({
+    channel: process.env.VIPOMALL_BROWSER_CHANNEL || "msedge",
+    headless: true,
+    // Keep the background browser small: this runs beside the app on modest office PCs.
+    args: ["--disable-gpu", "--disable-extensions", "--disable-dev-shm-usage", "--renderer-process-limit=1", "--js-flags=--max-old-space-size=256"],
+  });
   try {
-    const ctx = await browser.newContext({ locale: "vi-VN" });
+    const ctx = await browser.newContext({ locale: "vi-VN", viewport: { width: 1000, height: 800 } });
+    // Only the page text is needed: skip images, fonts, media and third-party widgets.
+    await ctx.route("**/*", (route) => {
+      const r = route.request();
+      const host = new URL(r.url()).hostname;
+      if (["image", "font", "media"].includes(r.resourceType())) return route.abort();
+      if (r.resourceType() === "script" && !host.endsWith("vipomall.vn")) return route.abort();
+      return route.continue();
+    });
     // Product cards open in a new tab via window.open; record the URL instead of opening tabs.
     await ctx.addInitScript(() => {
       (window as unknown as { __opened: string[] }).__opened = [];

@@ -311,6 +311,7 @@ export async function searchWebPricesBatch(items: BatchItem[], given?: WebBacken
   if (!given && vipomallEnabled()) {
     const v = await searchVipomall(searchable.map((i) => ({ line: i.line, query: i.query, brand: i.brand! })));
     vipoError = v.error;
+    console.info(`[price lookup] VipoMall: ${searchable.length} line(s), ${[...v.results.values()].reduce((n, o) => n + o.length, 0)} offer(s)${v.error ? `, error: ${v.error}` : ""}`);
     for (const it of [...searchable]) {
       const offers = (v.results.get(it.line) ?? []).map((o) => ({ ...o, source: "vipomall" as const }));
       const checked = signAll(checkOffers(offers, it.brand!, offers.map((o) => o.url ?? "")), searchedAt);
@@ -338,7 +339,7 @@ export async function searchWebPricesBatch(items: BatchItem[], given?: WebBacken
       else break;
     }
   }
-  if (!out) return { lines, error, searchedAt };
+  if (!out) return { lines, error: [vipoError, error].filter(Boolean).join("；"), searchedAt };
   const m = out.text.match(/```json\s*([\s\S]*?)```/i);
   let parsed: z.infer<typeof BatchSchema> | null = null;
   try {
