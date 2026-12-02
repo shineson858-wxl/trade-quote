@@ -269,3 +269,55 @@ describe("AI provider selection", () => {
     }
   });
 });
+
+describe("VipoMall source", () => {
+  it("answers lines first; only the rest go to AI web search; stored as vipomall", async () => {
+    const { setVipomallSearch } = await import("@/lib/services/vipomall");
+    const { searchWebPricesBatch } = await import("@/lib/services/webPrice");
+    const keep = { g: process.env.GEMINI_API_KEY, a: process.env.ANTHROPIC_API_KEY };
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.ANTHROPIC_API_KEY;
+    setVipomallSearch(async (q) =>
+      q.brand === "Siemens"
+        ? [{ supplier: "Shop 1688 A", supplierCountry: "CN", brand: "Siemens", model: "1214C", productTitle: "S7-1200", price: "1500", currency: "CNY", priceIncludesVat: false, terms: null, url: "https://vipomall.vn/product/1", pageTitle: "VipoMall S7-1200" }]
+        : [],
+    );
+    try {
+      // No explicit backend → real chain; the AI part has no key here, so only VipoMall can answer.
+      const r = await searchWebPricesBatch([
+        { line: 1, query: "Siemens S7-1200", brand: "Siemens" },
+        { line: 2, query: "Dell P2422H", brand: "Dell" },
+      ]);
+      const l1 = r.lines.get(1)!;
+      expect(l1.offers[0].ok).toBe(true);
+      expect(l1.offers[0].source).toBe("vipomall");
+      expect(r.lines.has(2)).toBe(false);
+      expect(r.error).toContain("未配置 AI 密钥");
+      const pid = ctx.seed.products["SIE-S7-1200"];
+      await saveWebPrice(ctx.db, ctx.actor("sales1"), { productId: pid, offer: l1.offers[0], searchedAt: r.searchedAt });
+      const [pp] = await ctx.db.select().from(purchasePrices).where(eq(purchasePrices.productId, pid));
+      expect(pp.sourceType).toBe("vipomall");
+      expect(pp.sourceDoc).toContain("VipoMall");
+    } finally {
+      setVipomallSearch(null);
+      if (keep.g != null) process.env.GEMINI_API_KEY = keep.g;
+      if (keep.a != null) process.env.ANTHROPIC_API_KEY = keep.a;
+    }
+  });
+});
+
+describe("VipoMall browse parsing", () => {
+  it("reads seller, shop and variant prices, and picks the variant matching the model", async () => {
+    const { parseDetailText, pickVariant, keywordFor } = await import("@/lib/services/vipomallBrowse");
+    const text = ["Sản phẩm gốc trên:", "Tại đây", "Nhà bán:  Sino", "Siemens S7-1200 G2", "4.075 đ - 7.908.782 đ", "9 Mẫu",
+      "6ES7212-1AG50-0XB0.", "(10 SP có sẵn)", "4.826.399 đ", "-", "+", "6ES7214-1AH50-0XB0.", "(10 SP có sẵn)", "7.705.995 đ",
+      "Cửa hàng thiết bị điều khiển công nghiệpXem shop"].join("\n");
+    const d = parseDetailText(text, "Siemens S7-1200 G2");
+    expect(d.seller).toBe("Sino");
+    expect(d.shop).toBe("Cửa hàng thiết bị điều khiển công nghiệp");
+    expect(d.variants).toEqual([{ name: "6ES7212-1AG50-0XB0", price: "4826399" }, { name: "6ES7214-1AH50-0XB0", price: "7705995" }]);
+    expect(pickVariant(d.variants, "6ES7214 1AH50")?.price).toBe("7705995");
+    expect(pickVariant(d.variants, "6ES7215")).toBeNull();
+    expect(keywordFor({ line: 1, brand: "Siemens", query: "Brand: Siemens\nModel / part number: 6ES7214-1AG40\nName (ZH): PLC" })).toBe("Siemens 6ES7214-1AG40");
+  });
+});

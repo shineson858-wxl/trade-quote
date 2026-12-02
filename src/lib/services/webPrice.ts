@@ -19,6 +19,7 @@ export const canWebPrice = (r: Role) => canEditPurchasePrices(r) || canQuote(r);
 import { aiProvider, MODEL } from "./ai";
 import { norm } from "./inquiry";
 import { ensureSupplier } from "./master";
+import { searchVipomall, vipomallEnabled } from "./vipomall";
 import type { Actor } from "./quotes";
 
 export const WEB_PRICE_VALID_DAYS = 30;
@@ -35,6 +36,8 @@ export const Offer = z.object({
   terms: z.string().nullable(),
   url: z.string().nullable(),
   pageTitle: z.string().nullable(),
+  /** Where the offer came from: AI web search (default) or the VipoMall partner API. */
+  source: z.enum(["web", "vipomall"]).optional(),
 });
 const Result = z.object({ offers: z.array(Offer), notes: z.array(z.string()).default([]) });
 export type Offer = z.infer<typeof Offer>;
@@ -45,7 +48,7 @@ export type CheckedOffer = Offer & { ok: boolean; problems: string[]; price: str
 // confirmed offer is exactly what the search returned (no hand-made prices or links).
 const offerKey = () => process.env.SESSION_SECRET || "dev-only-insecure-secret-change-me";
 const offerPayload = (o: Offer, searchedAt: string) =>
-  JSON.stringify([o.supplier, o.supplierCountry, o.brand, o.model, o.productTitle, o.price, o.currency, o.priceIncludesVat, o.terms, o.url, o.pageTitle, searchedAt]);
+  JSON.stringify([o.supplier, o.supplierCountry, o.brand, o.model, o.productTitle, o.price, o.currency, o.priceIncludesVat, o.terms, o.url, o.pageTitle, o.source ?? "web", searchedAt]);
 export function signOffer(o: Offer, searchedAt: string) {
   return createHmac("sha256", offerKey()).update(offerPayload(o, searchedAt)).digest("hex");
 }
@@ -245,10 +248,10 @@ export async function saveWebPrice(
       incoterm: (checked.supplierCountry || "VN").toUpperCase() === "VN" ? "DAP" : "EXW",
       validFrom: today,
       validTo: to,
-      sourceType: "web",
+      sourceType: checked.source === "vipomall" ? "vipomall" : "web",
       sourceUrl: checked.url!,
       retrievedAt: new Date(input.searchedAt),
-      sourceDoc: `AI 网络参考价 · ${checked.pageTitle || checked.productTitle || ""}`.trim(),
+      sourceDoc: `${checked.source === "vipomall" ? "VipoMall" : "AI 网络参考价"} · ${checked.pageTitle || checked.productTitle || ""}`.trim(),
       note: checked.terms ?? "",
       createdBy: actor.id,
     })
@@ -302,6 +305,24 @@ export async function searchWebPricesBatch(items: BatchItem[], given?: WebBacken
     return true;
   });
   if (!searchable.length) return { lines, error: null, searchedAt };
+
+  // 1) VipoMall partner API first (traceable by construction, no AI quota). Lines it answers skip the web search.
+  let vipoError: string | null = null;
+  if (!given && vipomallEnabled()) {
+    const v = await searchVipomall(searchable.map((i) => ({ line: i.line, query: i.query, brand: i.brand! })));
+    vipoError = v.error;
+    for (const it of [...searchable]) {
+      const offers = (v.results.get(it.line) ?? []).map((o) => ({ ...o, source: "vipomall" as const }));
+      const checked = signAll(checkOffers(offers, it.brand!, offers.map((o) => o.url ?? "")), searchedAt);
+      if (checked.some((o) => o.ok)) {
+        lines.set(it.line, { offers: checked, reason: null });
+        searchable.splice(searchable.indexOf(it), 1);
+      }
+    }
+    if (!searchable.length) return { lines, error: vipoError, searchedAt };
+  }
+
+  // 2) AI web search for the rest.
   const backend = given ?? (await defaultWebBackend(systemOverride ?? BATCH_SYSTEM));
   if (!backend) return { lines, error: "未配置 AI 密钥，没有查价", searchedAt };
   let out: { text: string; urls: string[] } | null = null;

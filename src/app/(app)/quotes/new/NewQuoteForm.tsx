@@ -119,7 +119,7 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
           )}
           <div className="overflow-x-auto">
             <table className="tbl min-w-[1000px]">
-              <thead><tr><th>#</th><th>询价内容</th><th className="min-w-[260px]">匹配商品（含品牌）</th><th className="min-w-[260px]">AI 网络参考价（品牌 · 供应商 · 来源）</th><th>数量</th><th>单位</th><th></th></tr></thead>
+              <thead><tr><th>#</th><th>询价内容</th><th className="min-w-[260px]">匹配商品（含品牌）</th><th className="min-w-[260px]">参考价（VipoMall / AI 网络；品牌 · 供应商 · 来源）</th><th>数量</th><th>单位</th><th></th></tr></thead>
               <tbody>
                 {lines.map((l, i) => (
                   <tr key={i} className={l.productId ? "" : "bg-amber-50"}>
@@ -151,7 +151,7 @@ export function NewQuoteForm({ customers, products, aiEnabled, accept }: { custo
                             <select className="input text-xs" value={l.web.chosen ?? ""} onChange={(e) => upd(i, { web: { ...l.web!, chosen: e.target.value === "" ? null : Number(e.target.value) } })}>
                               <option value="">不采用网络价</option>
                               {l.web.offers.map((o, k) => o.ok && (
-                                <option key={k} value={k}>{o.brand} · {o.supplier} · {formatMoney(o.price, o.currency === "VND" ? "VND" : "USD")} {o.currency}</option>
+                                <option key={k} value={k}>{o.source === "vipomall" ? "[VipoMall] " : "[网络] "}{o.brand} · {o.supplier} · {formatMoney(o.price, o.currency === "VND" ? "VND" : "USD")} {o.currency}</option>
                               ))}
                             </select>
                           )}

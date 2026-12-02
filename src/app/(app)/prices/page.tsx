@@ -100,6 +100,7 @@ export default async function PricesPage({ searchParams }: { searchParams: Promi
                   <td className="whitespace-nowrap">{r.pp.validFrom} ~ {r.pp.validTo ?? "长期"}{exp && <span className="ml-1 text-xs text-red-600">已过期</span>}</td>
                   <td>
                     {r.pp.sourceType === "web" && <span className="mr-1 rounded bg-orange-100 px-1 text-xs text-orange-800">AI 网络参考价</span>}
+                    {r.pp.sourceType === "vipomall" && <span className="mr-1 rounded bg-violet-100 px-1 text-xs text-violet-800">VipoMall</span>}
                     {r.pp.sourceType === "ai_doc" && <span className="mr-1 rounded bg-sky-100 px-1 text-xs text-sky-800">AI 识别</span>}
                     {r.pp.sourceDoc}
                     {r.pp.sourceUrl && (

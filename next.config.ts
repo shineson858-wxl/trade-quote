@@ -2,7 +2,7 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   // PGlite ships a WASM build that must not be bundled.
-  serverExternalPackages: ["@electric-sql/pglite", "exceljs", "pg"],
+  serverExternalPackages: ["@electric-sql/pglite", "exceljs", "pg", "playwright", "playwright-core"],
   experimental: { serverActions: { bodySizeLimit: "10mb" } },
 };
 

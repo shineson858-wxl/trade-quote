@@ -1,0 +1,133 @@
+/**
+ * VipoMall "browse like a normal user" mode (step 1, until the partner API is delivered).
+ * Allowed by the cooperation agreement for the contracting company with interface permission (confirmed by the
+ * person on 2026-12-02); the data is for the company's own use only and must not be shared with third parties.
+ *
+ * A headless browser opens the public search page, then up to 3 product pages, the same way a person would,
+ * one page at a time with pauses. It reads the variant price that matches the model, the seller and the page link.
+ */
+import type { Offer } from "./webPrice";
+import type { VipoQuery } from "./vipomall";
+import { norm } from "./inquiry";
+
+const BASE = "https://vipomall.vn";
+const MAX_DETAILS = 3;
+const PAUSE_MS = 1500;
+
+type Card = { title: string; listPrice: string; url: string | null };
+type Detail = { title: string; seller: string; shop: string; variants: { name: string; price: string }[]; chinese: boolean };
+
+export function keywordFor(q: VipoQuery) {
+  const get = (k: string) => q.query.match(new RegExp(`^${k}:\\s*(.+)$`, "mi"))?.[1]?.trim() ?? "";
+  const model = get("Model(?: / part number)?");
+  const name = get("Name \\(ZH\\)") || get("Product") || get("Name \\(EN\\)") || get("Name \\(VI\\)");
+  return [q.brand, model || name].filter(Boolean).join(" ").slice(0, 80);
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const vnd = (s: string) => s.replace(/[^\d]/g, "");
+const compact = (s: string) => norm(s).replace(/\s+/g, "");
+
+/** Pick the variant whose name contains the model (ignoring spaces, dashes and case). */
+export function pickVariant(variants: Detail["variants"], model: string | null) {
+  if (model) {
+    const m = compact(model);
+    const hit = variants.find((v) => compact(v.name).includes(m));
+    if (hit) return hit;
+    return null;
+  }
+  return variants.length === 1 ? variants[0] : null;
+}
+
+/** Parse the product page's visible text: seller, shop, and "variant / (N SP có sẵn) / price đ" triples. */
+export function parseDetailText(text: string, title: string): Detail {
+  const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  const seller = lines.find((l) => l.startsWith("Nhà bán:"))?.replace(/^Nhà bán:\s*/, "").trim() ?? "";
+  const shopLine = lines.find((l) => /Xem shop$/.test(l));
+  const shop = shopLine ? shopLine.replace(/Xem shop$/, "").trim() : "";
+  const variants: Detail["variants"] = [];
+  for (let i = 0; i + 2 < lines.length; i++) {
+    if (/^\(\d+ SP có sẵn\)$/.test(lines[i + 1]) && /^[\d.]+ đ$/.test(lines[i + 2])) {
+      variants.push({ name: lines[i].replace(/\.$/, ""), price: vnd(lines[i + 2]) });
+    }
+  }
+  return { title, seller, shop, variants, chinese: false };
+}
+
+export async function browseVipomall(q: VipoQuery, model: string | null): Promise<Offer[]> {
+  const { chromium } = await import("playwright");
+  const browser = await chromium.launch({ channel: process.env.VIPOMALL_BROWSER_CHANNEL || "msedge", headless: true });
+  try {
+    const ctx = await browser.newContext({ locale: "vi-VN" });
+    // Product cards open in a new tab via window.open; record the URL instead of opening tabs.
+    await ctx.addInitScript(() => {
+      (window as unknown as { __opened: string[] }).__opened = [];
+      window.open = ((u?: string | URL) => {
+        (window as unknown as { __opened: string[] }).__opened.push(String(u));
+        return null;
+      }) as typeof window.open;
+    });
+    const page = await ctx.newPage();
+    const keyword = keywordFor(q);
+    // The results load after the page shell; give a slow first load one more try.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await page.goto(`${BASE}/tim-kiem?keyword=${encodeURIComponent(keyword)}`, { waitUntil: "domcontentloaded", timeout: 45_000 });
+      const found = await page.waitForSelector("a span[title]", { timeout: 25_000 }).then(() => true, () => false);
+      if (found) break;
+      await sleep(PAUSE_MS);
+    }
+
+    const cards: Card[] = await page.evaluate(async () => {
+      const w = window as unknown as { __opened: string[] };
+      const out: { title: string; listPrice: string; url: string | null }[] = [];
+      const anchors = [...document.querySelectorAll("a")].filter((a) => a.querySelector("span[title]") && /đ/.test(a.textContent || ""));
+      for (const a of anchors.slice(0, 12)) {
+        const title = a.querySelector("span[title]")?.getAttribute("title") ?? "";
+        const listPrice = [...a.querySelectorAll("span")].map((s) => s.textContent || "").find((t) => /đ\s*$/.test(t)) ?? "";
+        const before = w.__opened.length;
+        a.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+        await new Promise((r) => setTimeout(r, 150));
+        out.push({ title, listPrice, url: w.__opened.length > before ? w.__opened[w.__opened.length - 1] : null });
+      }
+      return out;
+    });
+
+    if (process.env.VIPOMALL_DEBUG) console.log("vipomall cards", JSON.stringify(cards.slice(0, 6)));
+    // Only cards that name the brand (and the model when we have one) are worth opening.
+    const b = compact(q.brand);
+    const m = model ? compact(model) : null;
+    const relevant = cards.filter((c) => c.url && compact(c.title).includes(b) && (!m || compact(c.title).includes(m.slice(0, Math.min(m.length, 8)))));
+    const offers: Offer[] = [];
+    for (const c of relevant.slice(0, MAX_DETAILS)) {
+      await sleep(PAUSE_MS);
+      const url = new URL(c.url!, BASE).toString();
+      await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45_000 });
+      await page.waitForSelector("text=Nhà bán", { timeout: 20_000 }).catch(() => null);
+      const { text, title, chinese } = await page.evaluate(() => ({
+        text: document.body.innerText,
+        title: document.title.replace(/\s*\|\s*Vipo Mall\s*$/, ""),
+        chinese: !!document.querySelector('img[src*="zhFlag"]'),
+      }));
+      const d = parseDetailText(text, title);
+      const v = pickVariant(d.variants, model);
+      if (!v) continue;
+      offers.push({
+        supplier: d.shop || d.seller || null,
+        supplierCountry: chinese ? "CN" : "VN",
+        brand: q.brand,
+        model: v.name,
+        productTitle: d.title,
+        price: v.price,
+        currency: "VND",
+        priceIncludesVat: null,
+        terms: `VipoMall 规格「${v.name}」；卖家 ${d.seller || "?"}；价格为平台人民币折算越南盾，不含国际运费和进口费用`,
+        url,
+        pageTitle: d.title,
+        source: "vipomall",
+      });
+    }
+    return offers.sort((x, y) => Number(x.price) - Number(y.price));
+  } finally {
+    await browser.close();
+  }
+}
